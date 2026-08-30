@@ -14,6 +14,7 @@
             <ui-dropdown v-model="options.provider" :items="providers" small />
           </div>
           <p class="text-base px-8 py-2">{{ $strings.MessageBatchQuickMatchDescription }}</p>
+          <p v-if="isLibraryScope" class="text-sm px-8 pb-2 text-warning">{{ $strings.MessageMatchAllLibraryDescription }}</p>
           <div class="flex px-8 items-end py-2">
             <ui-toggle-switch v-model="options.overrideCover" />
             <ui-tooltip :text="$strings.LabelUpdateCoverHelp">
@@ -75,7 +76,14 @@ export default {
       }
     },
     title() {
+      if (this.isLibraryScope) return this.$getString('MessageMatchAllLibraryTitle', [this.libraryScope.name])
       return this.$getString('MessageItemsSelected', [this.selectedBookIds.length])
+    },
+    libraryScope() {
+      return this.$store.state.globals.batchQuickMatchLibrary
+    },
+    isLibraryScope() {
+      return !!this.libraryScope
     },
     showBatchQuickMatchModal() {
       return this.$store.state.globals.showBatchQuickMatchModal
@@ -84,7 +92,8 @@ export default {
       return (this.$store.state.globals.selectedMediaItems || []).map((i) => i.id)
     },
     currentLibraryId() {
-      return this.$store.state.libraries.currentLibraryId
+      // A library-scoped match may target a library other than the one being viewed
+      return this.libraryScope?.id || this.$store.state.libraries.currentLibraryId
     },
     providers() {
       if (this.isPodcast) return this.$store.state.scanners.podcastProviders
@@ -107,8 +116,10 @@ export default {
       }
     },
     doBatchQuickMatch() {
-      if (!this.selectedBookIds.length) return
       if (this.processing) return
+      if (this.isLibraryScope) return this.doLibraryQuickMatch()
+
+      if (!this.selectedBookIds.length) return
 
       this.processing = true
       this.$store.commit('setProcessingBatch', true)
@@ -127,6 +138,29 @@ export default {
         .finally(() => {
           this.processing = false
           this.$store.commit('setProcessingBatch', false)
+          this.show = false
+        })
+    },
+    doLibraryQuickMatch() {
+      const library = this.libraryScope
+      if (!library) return
+
+      this.processing = true
+      this.$axios
+        .$post(`/api/libraries/${library.id}/matchall`, {
+          options: this.options
+        })
+        .then(() => {
+          // Progress is reported as a running library task, so no completion toast here
+          this.$toast.info(this.$getString('ToastMatchAllLibraryStarted', [library.name]))
+        })
+        .catch((error) => {
+          const errorMsg = error.response?.data
+          this.$toast.error(errorMsg || this.$strings.ToastBatchQuickMatchFailed)
+          console.error('Failed to match all library items', error)
+        })
+        .finally(() => {
+          this.processing = false
           this.show = false
         })
     }

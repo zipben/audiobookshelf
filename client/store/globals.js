@@ -27,6 +27,8 @@ export const state = () => ({
   isCasting: false, // Actively casting
   isChromecastInitialized: false, // Script loadeds
   showBatchQuickMatchModal: false,
+  // When set, the batch quick match modal matches every item in this library instead of the selected items
+  batchQuickMatchLibrary: null,
   dateFormats: [
     {
       text: 'MM/DD/YYYY',
@@ -203,6 +205,11 @@ export const mutations = {
   },
   setShowBatchQuickMatchModal(state, val) {
     state.showBatchQuickMatchModal = val
+    // Matching selected items is the default scope, so clear any library scope when closing
+    if (!val) state.batchQuickMatchLibrary = null
+  },
+  setBatchQuickMatchLibrary(state, val) {
+    state.batchQuickMatchLibrary = val
   },
   resetSelectedMediaItems(state) {
     state.selectedMediaItems = []

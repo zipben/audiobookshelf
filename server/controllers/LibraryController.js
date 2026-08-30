@@ -1253,7 +1253,18 @@ class LibraryController {
 
   /**
    * GET: /api/libraries/:id/matchall
+   * POST: /api/libraries/:id/matchall
    * Quick match all library items. Book libraries only.
+   *
+   * The POST form accepts an optional `options` body of the same shape used by the batch
+   * quick match endpoint ({ provider, overrideCover, overrideDetails }). Omitted options
+   * fall back to the library provider and the existing quick match defaults, so the GET
+   * form keeps its original behavior.
+   *
+   * Note: the `bulkMatchMaxItems` server setting is deliberately not applied here. It guards
+   * against an accidentally huge *selection* on the batch endpoint, whereas matching a whole
+   * library is an explicit action that runs chunked in the background and can be canceled
+   * from the task list.
    *
    * @param {LibraryControllerRequest} req
    * @param {Response} res
@@ -1263,7 +1274,20 @@ class LibraryController {
       Logger.error(`[LibraryController] Non-root user "${req.user.username}" attempted to match library items`)
       return res.sendStatus(403)
     }
-    Scanner.matchLibraryItems(this, req.library)
+
+    const reqBodyOptions = req.body?.options || {}
+    const options = {}
+    if (reqBodyOptions.provider && typeof reqBodyOptions.provider === 'string') {
+      options.provider = reqBodyOptions.provider
+    }
+    if (reqBodyOptions.overrideCover !== undefined) {
+      options.overrideCover = !!reqBodyOptions.overrideCover
+    }
+    if (reqBodyOptions.overrideDetails !== undefined) {
+      options.overrideDetails = !!reqBodyOptions.overrideDetails
+    }
+
+    Scanner.matchLibraryItems(this, req.library, options)
     res.sendStatus(200)
   }
 

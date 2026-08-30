@@ -113,16 +113,10 @@ export default {
       this.showMobileMenu = true
     },
     matchAll() {
-      this.$axios
-        .$get(`/api/libraries/${this.library.id}/matchall`)
-        .then(() => {
-          console.log('Starting scan for matches')
-        })
-        .catch((error) => {
-          console.error('Failed', error)
-          var errorMsg = err.response ? err.response.data : ''
-          this.$toast.error(errorMsg || 'Match all failed')
-        })
+      // Open the batch quick match modal scoped to this library so the provider and
+      // override options can be chosen before the match runs
+      this.$store.commit('globals/setBatchQuickMatchLibrary', this.library)
+      this.$store.commit('globals/setShowBatchQuickMatchModal', true)
     },
     editClick() {
       this.$emit('edit', this.library)

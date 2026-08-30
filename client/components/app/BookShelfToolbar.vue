@@ -324,10 +324,20 @@ export default {
         })
       }
 
+      if (this.isLibraryPage && this.isBookLibrary && this.userIsAdminOrUp && !this.isBatchSelecting) {
+        items.push({
+          text: this.$strings.ButtonMatchAllBooks,
+          action: 'match-all-books'
+        })
+      }
+
       this.addSubtitlesMenuItem(items)
       this.addCollapseSeriesMenuItem(items)
 
       return items
+    },
+    currentLibrary() {
+      return this.$store.getters['libraries/getCurrentLibrary']
     },
     showPlaylists() {
       return this.$store.state.libraries.numUserPlaylists > 0
@@ -425,11 +435,20 @@ export default {
       } else if (action === 'select-all') {
         this.selectAllItems()
         return
+      } else if (action === 'match-all-books') {
+        this.matchAllBooksClick()
+        return
       } else if (this.handleSubtitlesAction(action)) {
         return
       } else if (this.handleCollapseSeriesAction(action)) {
         return
       }
+    },
+    matchAllBooksClick() {
+      const library = this.currentLibrary
+      if (!library) return
+      this.$store.commit('globals/setBatchQuickMatchLibrary', library)
+      this.$store.commit('globals/setShowBatchQuickMatchModal', true)
     },
     selectAllItems() {
       // Emit an event to the parent component to handle selecting all items
