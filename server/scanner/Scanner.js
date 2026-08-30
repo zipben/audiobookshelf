@@ -433,35 +433,79 @@ class Scanner {
    * @param {{ provider?: string, overrideCover?: boolean, overrideDetails?: boolean }} [options]
    * @returns {Promise<boolean>} false if scan canceled
    */
-  async matchLibraryItemsChunk(apiRouterCtx, library, libraryItems, libraryScan, options = {}) {
+  async matchLibraryItemsChunk(apiRouterCtx, library, libraryItems, libraryScan, options = {}, progress = null, task = null) {
     for (let i = 0; i < libraryItems.length; i++) {
       const libraryItem = libraryItems[i]
+      const title = libraryItem.media.title
+
+      // Position within the whole library, not within this chunk
+      if (progress) progress.processed++
+      const position = progress ? `${progress.processed} of ${progress.total}` : `${i + 1} of ${libraryItems.length}`
 
       if (libraryItem.media.asin && library.settings.skipMatchingMediaWithAsin) {
-        Logger.debug(`[Scanner] matchLibraryItems: Skipping "${libraryItem.media.title}" because it already has an ASIN (${i + 1} of ${libraryItems.length})`)
+        if (progress) progress.skipped++
+        Logger.debug(`[Scanner] matchLibraryItems: Skipping "${title}" because it already has an ASIN (${position})`)
+        this.reportMatchProgress(task, progress, `[${position}] skipped (has ASIN): ${title}`)
         continue
       }
 
       if (libraryItem.media.isbn && library.settings.skipMatchingMediaWithIsbn) {
-        Logger.debug(`[Scanner] matchLibraryItems: Skipping "${libraryItem.media.title}" because it already has an ISBN (${i + 1} of ${libraryItems.length})`)
+        if (progress) progress.skipped++
+        Logger.debug(`[Scanner] matchLibraryItems: Skipping "${title}" because it already has an ISBN (${position})`)
+        this.reportMatchProgress(task, progress, `[${position}] skipped (has ISBN): ${title}`)
         continue
       }
 
-      Logger.debug(`[Scanner] matchLibraryItems: Quick matching "${libraryItem.media.title}" (${i + 1} of ${libraryItems.length})`)
+      Logger.debug(`[Scanner] matchLibraryItems: Quick matching "${title}" (${position})`)
       const result = await this.quickMatchLibraryItem(apiRouterCtx, libraryItem, { ...options, provider: options.provider || library.provider })
       if (result.warning) {
-        Logger.warn(`[Scanner] matchLibraryItems: Match warning ${result.warning} for library item "${libraryItem.media.title}"`)
+        if (progress) progress.notFound++
+        Logger.warn(`[Scanner] matchLibraryItems: Match warning ${result.warning} for library item "${title}"`)
+        this.reportMatchProgress(task, progress, `[${position}] ${result.warning}: ${title}`)
       } else if (result.updated) {
         libraryScan.resultsUpdated++
+        if (progress) progress.updated++
+        this.reportMatchProgress(task, progress, `[${position}] updated: ${title}`)
+      } else {
+        this.reportMatchProgress(task, progress, `[${position}] no change: ${title}`)
       }
 
       if (LibraryScanner.cancelLibraryScan[libraryScan.libraryId]) {
         Logger.info(`[Scanner] matchLibraryItems: Library match scan canceled for "${libraryScan.libraryName}"`)
+        this.reportMatchProgress(task, progress, `Canceled by user after ${progress?.processed ?? 0} items`, true)
         return false
       }
     }
 
     return true
+  }
+
+  /**
+   * Append a line of match output to the task and refresh its progress description.
+   * The description is throttled since it is broadcast to every client.
+   *
+   * @param {import('../objects/Task')} task
+   * @param {Object} progress
+   * @param {string} message
+   * @param {boolean} [force] emit the description update regardless of the throttle
+   */
+  reportMatchProgress(task, progress, message, force = false) {
+    if (!task) return
+    TaskManager.addTaskLog(task, message)
+
+    if (!progress) return
+    const now = Date.now()
+    if (!force && now - progress.lastEmit < 1000) return
+    progress.lastEmit = now
+
+    const percent = progress.total ? Math.floor((progress.processed / progress.total) * 100) : 0
+    const text = `${progress.processed} of ${progress.total} (${percent}%) \u2014 ${progress.updated} updated, ${progress.notFound} no match, ${progress.skipped} skipped`
+    task.setDescription({
+      text,
+      key: 'MessageTaskMatchingBooksProgress',
+      subs: [progress.processed, progress.total, percent, progress.updated, progress.notFound, progress.skipped]
+    })
+    TaskManager.updateTask(task)
   }
 
   /**
@@ -499,6 +543,18 @@ class Scanner {
     const task = TaskManager.createAndAddTask('library-match-all', taskTitleString, null, true, taskData)
     Logger.info(`[Scanner] matchLibraryItems: Starting library match scan ${libraryScan.id} for ${libraryScan.libraryName}`)
 
+    // Total is needed up front so progress can be reported against the whole library
+    const totalItems = await Database.libraryItemModel.count({ where: { libraryId: library.id } })
+    const progress = {
+      processed: 0,
+      total: totalItems,
+      updated: 0,
+      notFound: 0,
+      skipped: 0,
+      lastEmit: 0
+    }
+    TaskManager.addTaskLog(task, `Matching ${totalItems} items in "${library.name}" using provider "${options.provider || library.provider}"`)
+
     let hasMoreChunks = true
     let isCanceled = false
     while (hasMoreChunks) {
@@ -510,7 +566,7 @@ class Scanner {
       offset += limit
       hasMoreChunks = libraryItems.length === limit
 
-      const shouldContinue = await this.matchLibraryItemsChunk(apiRouterCtx, library, libraryItems, libraryScan, options)
+      const shouldContinue = await this.matchLibraryItemsChunk(apiRouterCtx, library, libraryItems, libraryScan, options, progress, task)
       if (!shouldContinue) {
         isCanceled = true
         break
@@ -528,6 +584,7 @@ class Scanner {
     } else {
       libraryScan.setComplete()
 
+      TaskManager.addTaskLog(task, `Finished: ${progress.processed} processed, ${progress.updated} updated, ${progress.notFound} no match, ${progress.skipped} skipped`)
       task.data.scanResults = libraryScan.scanResults
       if (isCanceled) {
         const taskFinishedString = {

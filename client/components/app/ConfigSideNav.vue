@@ -96,6 +96,11 @@ export default {
           path: '/config/log'
         },
         {
+          id: 'config-tasks',
+          title: this.$strings.HeaderTaskConsole,
+          path: '/config/tasks'
+        },
+        {
           id: 'config-notifications',
           title: this.$strings.HeaderNotifications,
           path: '/config/notifications'

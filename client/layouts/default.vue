@@ -263,6 +263,12 @@ export default {
       console.log('Task finished', task)
       this.$store.commit('tasks/addUpdateTask', task)
     },
+    taskUpdated(task) {
+      this.$store.commit('tasks/addUpdateTask', task)
+    },
+    taskLog(payload) {
+      this.$store.commit('tasks/addTaskLog', payload)
+    },
     taskProgress(data) {
       this.$store.commit('tasks/updateTaskProgress', { libraryItemId: data.libraryItemId, progress: `${Math.round(data.progress)}%` })
     },
@@ -465,6 +471,8 @@ export default {
       // Task Listeners
       this.socket.on('task_started', this.taskStarted)
       this.socket.on('task_finished', this.taskFinished)
+      this.socket.on('task_updated', this.taskUpdated)
+      this.socket.on('task_log', this.taskLog)
       this.socket.on('metadata_embed_queue_update', this.metadataEmbedQueueUpdate)
       this.socket.on('track_started', this.trackStarted)
       this.socket.on('track_finished', this.trackFinished)

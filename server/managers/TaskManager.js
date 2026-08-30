@@ -25,6 +25,32 @@ class TaskManager {
   }
 
   /**
+   * Emit task_updated event for a task that is still running, e.g. progress updates
+   *
+   * @param {Task} task
+   */
+  updateTask(task) {
+    if (this.tasks.some((t) => t.id === task.id)) {
+      SocketAuthority.emitter('task_updated', task.toJSON())
+    }
+  }
+
+  /**
+   * Append a line of task output and emit it to admin clients.
+   * Task output can be verbose, so it goes only to admins and is emitted as a single
+   * line rather than re-sending the whole task.
+   *
+   * @param {Task} task
+   * @param {string} message
+   */
+  addTaskLog(task, message) {
+    const entry = task.addLog(message)
+    if (this.tasks.some((t) => t.id === task.id)) {
+      SocketAuthority.adminEmitter('task_log', { taskId: task.id, log: entry })
+    }
+  }
+
+  /**
    * Remove task and emit task_finished event
    *
    * @param {Task} task

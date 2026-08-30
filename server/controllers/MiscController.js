@@ -109,8 +109,11 @@ class MiscController {
   getTasks(req, res) {
     const includeArray = (req.query.include || '').split(',')
 
+    // Task output is only useful to admins and can be large, so it is opt-in
+    const includeLogs = includeArray.includes('logs') && req.user.isAdminOrUp
+
     const data = {
-      tasks: TaskManager.tasks.map((t) => t.toJSON())
+      tasks: TaskManager.tasks.map((t) => (includeLogs ? t.toJSONExpanded() : t.toJSON()))
     }
 
     if (includeArray.includes('queue')) {

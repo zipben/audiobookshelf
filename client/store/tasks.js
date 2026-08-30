@@ -5,7 +5,9 @@ export const state = () => ({
   queuedEmbedLIds: [],
   audioFilesEncoding: {},
   audioFilesFinished: {},
-  taskProgress: {}
+  taskProgress: {},
+  // taskId -> array of { timestamp, message } output lines
+  taskLogs: {}
 })
 
 export const getters = {
@@ -24,6 +26,9 @@ export const getters = {
   },
   getTaskProgress: (state) => (libraryItemId) => {
     return state.taskProgress[libraryItemId]
+  },
+  getTaskLogs: (state) => (taskId) => {
+    return state.taskLogs[taskId] || []
   }
 }
 
@@ -64,6 +69,21 @@ export const mutations = {
   },
   removeTask(state, task) {
     state.tasks = state.tasks.filter((d) => d.id !== task.id)
+  },
+  addTaskLog(state, { taskId, log }) {
+    const existing = state.taskLogs[taskId]
+    if (!existing) {
+      Vue.set(state.taskLogs, taskId, [log])
+      return
+    }
+    existing.push(log)
+    // Mirrors the server side cap so a long running task cannot grow without bound
+    if (existing.length > 500) {
+      Vue.set(state.taskLogs, taskId, existing.slice(-500))
+    }
+  },
+  setTaskLogs(state, { taskId, logs }) {
+    Vue.set(state.taskLogs, taskId, logs || [])
   },
   setQueuedEmbedLIds(state, libraryItemIds) {
     state.queuedEmbedLIds = libraryItemIds

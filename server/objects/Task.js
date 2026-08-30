@@ -49,6 +49,13 @@ class Task {
     this.startedAt = null
     /** @type {number} */
     this.finishedAt = null
+
+    /** @type {{ timestamp: number, message: string }[]} recent output lines, capped at MAX_LOGS */
+    this.logs = []
+  }
+
+  static get MAX_LOGS() {
+    return 500
   }
 
   toJSON() {
@@ -74,6 +81,32 @@ class Task {
   }
 
   /**
+   * Task JSON including the buffered output lines. Kept separate from toJSON so the
+   * frequently emitted socket payloads do not carry the whole log buffer.
+   */
+  toJSONExpanded() {
+    return {
+      ...this.toJSON(),
+      logs: [...this.logs]
+    }
+  }
+
+  /**
+   * Append a line of output for this task, dropping the oldest once full
+   *
+   * @param {string} message
+   * @returns {{ timestamp: number, message: string }} the appended entry
+   */
+  addLog(message) {
+    const entry = { timestamp: Date.now(), message }
+    this.logs.push(entry)
+    if (this.logs.length > Task.MAX_LOGS) {
+      this.logs = this.logs.slice(-Task.MAX_LOGS)
+    }
+    return entry
+  }
+
+  /**
    * Set initial task data
    *
    * @param {string} action
@@ -94,6 +127,18 @@ class Task {
     this.descriptionSubs = descriptionString?.subs || null
     this.showSuccess = showSuccess
     this.startedAt = Date.now()
+  }
+
+  /**
+   * Update the task description while it is still running, e.g. to report progress.
+   * Does not emit -- use TaskManager.updateTask to notify clients.
+   *
+   * @param {TaskString} newDescriptionString
+   */
+  setDescription(newDescriptionString) {
+    this.description = newDescriptionString.text
+    this.descriptionKey = newDescriptionString.key || null
+    this.descriptionSubs = newDescriptionString.subs || null
   }
 
   /**
