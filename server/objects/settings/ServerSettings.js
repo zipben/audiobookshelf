@@ -22,7 +22,9 @@ class ServerSettings {
       warning: '#f59e0b',
       error: '#ef4444',
       info: '#3b82f6',
-      background: '#111827'
+      background: '#111827',
+      // Empty string keeps the default gradient defined in app.css
+      bookshelfBackground: ''
     }
 
     // Scanner

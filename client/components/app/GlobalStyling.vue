@@ -23,6 +23,10 @@ export default {
         document.head.appendChild(styleEl)
       }
 
+      // Only override the bookshelf background when one is set, otherwise the
+      // default gradient from app.css is left in place
+      const bookshelfBg = styling.bookshelfBackground ? `\n          --bookshelf-bg: ${styling.bookshelfBackground};` : ''
+
       // Update CSS variables
       const css = `
         :root {
@@ -32,7 +36,7 @@ export default {
           --color-warning: ${styling.warning};
           --color-error: ${styling.error};
           --color-info: ${styling.info};
-          --color-bg: ${styling.background};
+          --color-bg: ${styling.background};${bookshelfBg}
         }
       `
       styleEl.innerHTML = css

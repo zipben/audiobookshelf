@@ -80,6 +80,20 @@
           </div>
         </div>
 
+        <div class="pt-8">
+          <h2 class="font-semibold">Bookshelf Background</h2>
+          <p class="text-sm text-gray-400 mt-1">The background shown behind covers when bookshelf view is turned off. Leave empty to keep the default gradient.</p>
+        </div>
+
+        <div class="mt-4 max-w-md space-y-2">
+          <label class="block text-sm font-medium">Background Color</label>
+          <div class="flex items-center space-x-3">
+            <input type="color" :value="colors.bookshelfBackground || '#2e2e2e'" class="w-10 h-10 rounded cursor-pointer border border-gray-600" @input="updateBookshelfBackground($event.target.value)" />
+            <input type="text" v-model="colors.bookshelfBackground" placeholder="Default gradient" class="flex-1 bg-primary/20 border border-gray-600 rounded px-3 py-2" />
+            <ui-btn small :disabled="!colors.bookshelfBackground" @click="colors.bookshelfBackground = ''">Reset</ui-btn>
+          </div>
+        </div>
+
         <!-- Save Button -->
         <div class="mt-8 flex justify-end">
           <ui-btn color="bg-success" :loading="saving" @click="saveSettings">Save Changes</ui-btn>
@@ -134,7 +148,8 @@ export default {
         warning: '#f59e0b',
         error: '#ef4444',
         info: '#3b82f6',
-        background: '#111827'
+        background: '#111827',
+        bookshelfBackground: ''
       }
     }
   },
@@ -142,6 +157,9 @@ export default {
     ...mapGetters(['getServerStyling'])
   },
   methods: {
+    updateBookshelfBackground(value) {
+      this.colors.bookshelfBackground = value
+    },
     updateColor(key, value) {
       // Validate hex color
       if (!/^#[0-9A-F]{6}$/i.test(value)) return

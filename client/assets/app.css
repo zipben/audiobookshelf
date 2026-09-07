@@ -6,6 +6,8 @@
 
 :root {
   --bookshelf-texture-img: url(~static/textures/wood_default.jpg);
+  /* Shown behind the covers when bookshelf view is off. Overridden by the styling settings. */
+  --bookshelf-bg: linear-gradient(to right bottom, #2e2e2e, #303030, #313131, #333333, #353535, #343434, #323232, #313131, #2c2c2c, #282828, #232323, #1f1f1f);
   --bookshelf-divider-bg: linear-gradient(180deg, rgba(149, 119, 90, 1) 0%, rgba(103, 70, 37, 1) 17%, rgba(103, 70, 37, 1) 88%, rgba(71, 48, 25, 1) 100%);
 
   /* Theme Colors */
@@ -108,7 +110,7 @@
 
 #bookshelf {
   height: calc(100% - 40px);
-  background-image: linear-gradient(to right bottom, #2e2e2e, #303030, #313131, #333333, #353535, #343434, #323232, #313131, #2c2c2c, #282828, #232323, #1f1f1f);
+  background-image: var(--bookshelf-bg);
 
   /* For Firefox */
   scrollbar-width: thin;
