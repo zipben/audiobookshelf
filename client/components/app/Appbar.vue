@@ -98,6 +98,9 @@
         <ui-tooltip v-if="userIsAdminOrUp" :text="bulkMatchDisabled ? $getString('ToastBatchQuickMatchLimitExceeded', [bulkMatchMaxItems]) : $strings.ButtonQuickMatch" direction="bottom">
           <ui-icon-btn :disabled="processingBatch || bulkMatchDisabled" icon="search" :aria-label="$strings.ButtonQuickMatch" class="mx-1.5" @click="batchAutoMatchClick" />
         </ui-tooltip>
+        <ui-tooltip v-if="userIsAdminOrUp && isBookLibrary" :text="$strings.ButtonMoveToLibrary" direction="bottom">
+          <ui-icon-btn :disabled="processingBatch" icon="drive_file_move" :aria-label="$strings.ButtonMoveToLibrary" class="mx-1.5" @click="batchMoveLibraryClick" />
+        </ui-tooltip>
 
         <ui-context-menu-dropdown v-if="contextMenuItems.length && !processingBatch" :items="contextMenuItems" class="ml-1" @action="contextMenuAction" />
 
@@ -109,6 +112,9 @@
 
     <!-- Apply Tags Modal -->
     <modals-batch-apply-tags-modal v-model="showApplyTagsModal" :selected-media-items="selectedMediaItems" @tagsApplied="tagsApplied" />
+
+    <!-- Move to Library Modal -->
+    <modals-batch-move-library-modal v-model="showMoveLibraryModal" :selected-media-items="selectedMediaItems" @itemsMoved="itemsMoved" />
   </div>
 </template>
 
@@ -118,7 +124,8 @@ export default {
     return {
       totalEntities: 0,
       showProfileDropdown: false,
-      showApplyTagsModal: false
+      showApplyTagsModal: false,
+      showMoveLibraryModal: false
     }
   },
   computed: {
@@ -428,6 +435,15 @@ export default {
     },
     batchApplyTagsClick() {
       this.showApplyTagsModal = true
+    },
+    batchMoveLibraryClick() {
+      this.showMoveLibraryModal = true
+    },
+    itemsMoved() {
+      // Items left this library - clear the selection and refresh the bookshelf
+      this.$store.commit('globals/resetSelectedMediaItems', [])
+      this.$eventBus.$emit('bookshelf_clear_selection')
+      this.$eventBus.$emit('bookshelf_refresh')
     },
     tagsApplied() {
       // Clear selection and refresh the bookshelf

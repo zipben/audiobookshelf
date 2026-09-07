@@ -547,6 +547,9 @@ export default {
       // TODO: Check if audiobook would be on this shelf
       this.resetEntities()
     },
+    refreshEntities() {
+      this.resetEntities()
+    },
     libraryItemUpdated(libraryItem) {
       console.log('Item updated', libraryItem)
       if (this.entityName === 'items' || this.entityName === 'series-books') {
@@ -790,6 +793,7 @@ export default {
       })
 
       this.$eventBus.$on('bookshelf_clear_selection', this.clearSelectedEntities)
+      this.$eventBus.$on('bookshelf_refresh', this.refreshEntities)
       this.$eventBus.$on('user-settings', this.settingsUpdated)
 
       if (this.$root.socket) {
@@ -821,6 +825,7 @@ export default {
       }
 
       this.$eventBus.$off('bookshelf_clear_selection', this.clearSelectedEntities)
+      this.$eventBus.$off('bookshelf_refresh', this.refreshEntities)
       this.$eventBus.$off('user-settings', this.settingsUpdated)
 
       if (this.$root.socket) {
