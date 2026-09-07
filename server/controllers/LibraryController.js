@@ -985,6 +985,82 @@ class LibraryController {
   }
 
   /**
+   * GET: /api/search/libraries
+   * Search every library the user has access to and merge the results.
+   *
+   * Same response shape as the per-library search so the client can render
+   * either result set with the same components.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async searchAllLibraries(req, res) {
+    if (!req.query.q || typeof req.query.q !== 'string') {
+      return res.status(400).send('Invalid request. Query param "q" must be a string')
+    }
+
+    let limit = 12
+    if (req.query.limit !== undefined) {
+      limit = !isNaN(req.query.limit) ? Number(req.query.limit) : 0
+      if (!Number.isInteger(limit) || limit <= 0) {
+        return res.status(400).send('Invalid request. limit must be a positive integer')
+      }
+    }
+
+    const query = req.query.q.trim()
+
+    let libraries = await Database.libraryModel.getAllWithFolders()
+    const librariesAccessible = req.user.permissions?.librariesAccessible || []
+    if (librariesAccessible.length) {
+      libraries = libraries.filter((lib) => librariesAccessible.includes(lib.id))
+    }
+
+    const results = await Promise.all(
+      libraries.map((library) =>
+        libraryItemFilters.search(req.user, library, query, limit).catch((error) => {
+          Logger.error(`[LibraryController] Search failed for library "${library.name}"`, error)
+          return null
+        })
+      )
+    )
+
+    // Items and entities can appear in more than one library, so merge on identity
+    // and add up the counts for the name-keyed groups.
+    const mergeById = (key, idFn) => {
+      const seen = new Map()
+      for (const result of results) {
+        for (const match of result?.[key] || []) {
+          const id = idFn(match)
+          if (id && !seen.has(id)) seen.set(id, match)
+        }
+      }
+      return [...seen.values()].slice(0, limit)
+    }
+    const mergeByName = (key, countKey) => {
+      const seen = new Map()
+      for (const result of results) {
+        for (const match of result?.[key] || []) {
+          const existing = seen.get(match.name)
+          if (existing) existing[countKey] += match[countKey] || 0
+          else seen.set(match.name, { ...match })
+        }
+      }
+      return [...seen.values()].sort((a, b) => b[countKey] - a[countKey]).slice(0, limit)
+    }
+
+    res.json({
+      book: mergeById('book', (m) => m.libraryItem?.id),
+      podcast: mergeById('podcast', (m) => m.libraryItem?.id),
+      episodes: mergeById('episodes', (m) => m.libraryItem?.recentEpisode?.id || m.libraryItem?.id),
+      authors: mergeById('authors', (m) => m.id),
+      series: mergeById('series', (m) => m.series?.id),
+      tags: mergeByName('tags', 'numItems'),
+      genres: mergeByName('genres', 'numItems'),
+      narrators: mergeByName('narrators', 'numBooks')
+    })
+  }
+
+  /**
    * GET: /api/libraries/:id/stats
    * Get stats for library
    *

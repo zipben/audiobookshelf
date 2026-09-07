@@ -295,6 +295,7 @@ class ApiRouter {
     //
     // Search Routes
     //
+    this.router.get('/search/libraries', LibraryController.searchAllLibraries.bind(this))
     this.router.get('/search/covers', SearchController.findCovers.bind(this))
     this.router.get('/search/books', SearchController.findBooks.bind(this))
     this.router.get('/search/podcast', SearchController.findPodcasts.bind(this))

@@ -1,13 +1,16 @@
 <template>
   <div class="">
-    <div class="w-full relative sm:w-80">
-      <form role="search" @submit.prevent="submitSearch">
-        <ui-text-input ref="input" v-model="search" :placeholder="$strings.PlaceholderSearch" @input="inputUpdate" @focus="focussed" @blur="blurred" class="w-full h-8 text-sm" />
-      </form>
-      <button :aria-hidden="!search" class="absolute top-0 right-0 bottom-0 h-full flex items-center px-2 text-gray-400 cursor-pointer" @click="clickClear">
-        <span v-if="!search" class="material-symbols" style="font-size: 1.2rem">&#xe8b6;</span>
-        <span v-else class="material-symbols" style="font-size: 1.2rem">close</span>
-      </button>
+    <div class="flex items-center">
+      <div class="w-full relative sm:w-80">
+        <form role="search" @submit.prevent="submitSearch">
+          <ui-text-input ref="input" v-model="search" :placeholder="$strings.PlaceholderSearch" @input="inputUpdate" @focus="focussed" @blur="blurred" class="w-full h-8 text-sm" />
+        </form>
+        <button :aria-hidden="!search" class="absolute top-0 right-0 bottom-0 h-full flex items-center px-2 text-gray-400 cursor-pointer" @click="clickClear">
+          <span v-if="!search" class="material-symbols" style="font-size: 1.2rem">&#xe8b6;</span>
+          <span v-else class="material-symbols" style="font-size: 1.2rem">close</span>
+        </button>
+      </div>
+      <ui-checkbox v-model="searchAllLibraries" :label="$strings.LabelSearchAllLibraries" :aria-label="$strings.LabelSearchAllLibraries" small checkbox-bg="bg" label-class="text-xs pl-1 text-gray-200" class="ml-2 shrink-0" @input="allLibrariesToggled" />
     </div>
     <div v-show="showMenu && (lastSearch || isTyping)" class="absolute z-40 -mt-px w-full max-w-64 sm:max-w-80 sm:w-80 bg-bg border border-black-200 shadow-lg rounded-md py-1 px-2 text-base ring-1 ring-black/5 overflow-auto focus:outline-hidden sm:text-sm globalSearchMenu" @mousedown.stop.prevent>
       <ul class="h-full w-full" role="listbox" aria-labelledby="listbox-label">
@@ -117,12 +120,17 @@ export default {
       genreResults: [],
       narratorResults: [],
       searchTimeout: null,
-      lastSearch: null
+      lastSearch: null,
+      searchAllLibraries: false
     }
   },
   computed: {
     currentLibraryId() {
       return this.$store.state.libraries.currentLibraryId
+    },
+    searchEndpoint() {
+      // Searching every library uses a merged endpoint that returns the same shape
+      return this.searchAllLibraries ? `/api/search/libraries` : `/api/libraries/${this.currentLibraryId}/search`
     },
     totalResults() {
       return this.bookResults.length + this.seriesResults.length + this.authorResults.length + this.tagResults.length + this.genreResults.length + this.podcastResults.length + this.narratorResults.length + this.episodeResults.length
@@ -136,7 +144,8 @@ export default {
       if (!this.search) return
       var search = this.search
       this.clearResults()
-      this.$router.push(`/library/${this.currentLibraryId}/search?q=${encodeURIComponent(search)}`)
+      const allParam = this.searchAllLibraries ? '&all=1' : ''
+      this.$router.push(`/library/${this.currentLibraryId}/search?q=${encodeURIComponent(search)}${allParam}`)
     },
     clearResults() {
       this.search = null
@@ -177,7 +186,7 @@ export default {
       }
       this.isFetching = true
 
-      const searchResults = await this.$axios.$get(`/api/libraries/${this.currentLibraryId}/search?q=${encodeURIComponent(value)}&limit=3`).catch((error) => {
+      const searchResults = await this.$axios.$get(`${this.searchEndpoint}?q=${encodeURIComponent(value)}&limit=3`).catch((error) => {
         console.error('Search error', error)
         return []
       })
@@ -217,9 +226,24 @@ export default {
     },
     clickClear() {
       this.clearResults()
+    },
+    allLibrariesToggled(value) {
+      try {
+        localStorage.setItem('globalSearchAllLibraries', value ? '1' : '0')
+      } catch (error) {
+        console.error('Failed to persist search scope', error)
+      }
+      // Re-run against the new scope so the open menu is not left showing stale results
+      if (this.lastSearch) this.runSearch(this.lastSearch)
     }
   },
-  mounted() {}
+  mounted() {
+    try {
+      this.searchAllLibraries = localStorage.getItem('globalSearchAllLibraries') === '1'
+    } catch (error) {
+      console.error('Failed to read search scope', error)
+    }
+  }
 }
 </script>
 

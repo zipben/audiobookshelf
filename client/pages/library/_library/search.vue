@@ -19,7 +19,9 @@ export default {
     if (!library) {
       return redirect(`/oops?message=Library "${libraryId}" not found`)
     }
-    let results = await app.$axios.$get(`/api/libraries/${libraryId}/search?q=${encodeURIComponent(query.q)}`).catch((error) => {
+    const searchAllLibraries = query.all === '1'
+    const endpoint = searchAllLibraries ? `/api/search/libraries` : `/api/libraries/${libraryId}/search`
+    let results = await app.$axios.$get(`${endpoint}?q=${encodeURIComponent(query.q)}`).catch((error) => {
       console.error('Failed to search library', error)
       return null
     })
@@ -35,7 +37,8 @@ export default {
     return {
       libraryId,
       results,
-      query: query.q
+      query: query.q,
+      searchAllLibraries
     }
   },
   data() {
@@ -43,8 +46,10 @@ export default {
   },
   watch: {
     '$route.query'(newVal, oldVal) {
-      if (newVal && newVal.q && newVal.q !== this.query) {
+      const allChanged = (newVal?.all === '1') !== this.searchAllLibraries
+      if (newVal && newVal.q && (newVal.q !== this.query || allChanged)) {
         this.query = newVal.q
+        this.searchAllLibraries = newVal.all === '1'
         this.search()
       }
     }
@@ -59,7 +64,8 @@ export default {
   },
   methods: {
     async search() {
-      const results = await this.$axios.$get(`/api/libraries/${this.libraryId}/search?q=${encodeURIComponent(this.query)}`).catch((error) => {
+      const endpoint = this.searchAllLibraries ? `/api/search/libraries` : `/api/libraries/${this.libraryId}/search`
+      const results = await this.$axios.$get(`${endpoint}?q=${encodeURIComponent(this.query)}`).catch((error) => {
         console.error('Failed to search library', error)
         return null
       })
