@@ -180,6 +180,11 @@ class Database {
     return this.sequelize.models.pendingDownload
   }
 
+  /** @type {typeof import('./models/ToReadItem')} */
+  get toReadItemModel() {
+    return this.models.toReadItem
+  }
+
   /**
    * Check if db file exists
    * @returns {boolean}
@@ -366,6 +371,7 @@ class Database {
     require('./models/Comment').init(this.sequelize)
     require('./models/WishlistItem').init(this.sequelize)
     require('./models/PendingDownload').init(this.sequelize)
+    require('./models/ToReadItem').init(this.sequelize)
 
     // Set up associations after all models are initialized
     Object.values(this.sequelize.models).forEach(model => {

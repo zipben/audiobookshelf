@@ -479,6 +479,9 @@ export default {
     userIsAdminOrUp() {
       return this.store.getters['user/getIsAdminOrUp']
     },
+    isInToRead() {
+      return this.store.getters['toRead/isInToRead'](this.libraryItemId)
+    },
     moreMenuItems() {
       if (this.recentEpisode) {
         const items = [
@@ -523,6 +526,10 @@ export default {
           {
             func: 'toggleFinished',
             text: this.itemIsFinished ? this.$strings.MessageMarkAsNotFinished : this.$strings.MessageMarkAsFinished
+          },
+          {
+            func: 'toggleToRead',
+            text: this.isInToRead ? this.$strings.LabelToReadListRemove : this.$strings.LabelToReadListAdd
           }
         ]
         if (this.userCanUpdate) {
@@ -895,6 +902,19 @@ export default {
     removeFromQueue() {
       const episodeId = this.recentEpisode ? this.recentEpisode.id : null
       this.store.commit('removeItemFromQueue', { libraryItemId: this.libraryItemId, episodeId })
+    },
+    toggleToRead() {
+      const toast = this.$toast || this.$nuxt.$toast
+      const wasInToRead = this.isInToRead
+      this.store
+        .dispatch(wasInToRead ? 'toRead/remove' : 'toRead/add', this.libraryItemId)
+        .then(() => {
+          toast.success(wasInToRead ? this.$strings.ToastToReadListRemoveSuccess : this.$strings.ToastToReadListAddSuccess)
+        })
+        .catch((error) => {
+          console.error('Failed to update to-read list', error)
+          toast.error(wasInToRead ? this.$strings.ToastToReadListRemoveFailed : this.$strings.ToastToReadListAddFailed)
+        })
     },
     openCollections() {
       this.store.commit('setSelectedLibraryItem', this.libraryItem)

@@ -38,6 +38,7 @@ const ApiKeyController = require('../controllers/ApiKeyController')
 const JackettController = require('../controllers/JackettController')
 const DownloadClientController = require('../controllers/DownloadClientController')
 const WishlistController = require('../controllers/WishlistController')
+const ToReadController = require('../controllers/ToReadController')
 
 class ApiRouter {
   constructor(Server) {
@@ -386,6 +387,14 @@ class ApiRouter {
     this.router.post('/wishlist', WishlistController.addWishlistItem)
     this.router.put('/wishlist/:id', WishlistController.updateWishlistItem)
     this.router.delete('/wishlist/:id', WishlistController.deleteWishlistItem)
+
+    //
+    // To-Read List Routes
+    //
+    this.router.get('/to-read', ToReadController.getToReadItems)
+    this.router.get('/to-read/ids', ToReadController.getToReadItemIds)
+    this.router.post('/to-read', ToReadController.addToReadItem)
+    this.router.delete('/to-read/:libraryItemId', ToReadController.removeToReadItem)
 
     //
     // Misc Routes

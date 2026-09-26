@@ -113,7 +113,7 @@
               <ui-icon-btn icon="search" class="mx-0.5" :aria-label="$strings.LabelFindEpisodes" :loading="fetchingRSSFeed" outlined @click="findEpisodesClick" />
             </ui-tooltip>
 
-            <ui-context-menu-dropdown v-if="contextMenuItems.length" :items="contextMenuItems" :menu-width="148" @action="contextMenuAction">
+            <ui-context-menu-dropdown v-if="contextMenuItems.length" :items="contextMenuItems" :menu-width="192" @action="contextMenuAction">
               <template #default="{ showMenu, clickShowMenu, disabled }">
                 <button type="button" :disabled="disabled" class="mx-0.5 icon-btn bg-primary border border-gray-600 w-9 h-9 rounded-md flex items-center justify-center relative" aria-haspopup="listbox" :aria-expanded="showMenu" :aria-label="$strings.LabelMore" @click.stop.prevent="clickShowMenu">
                   <span class="material-symbols text-2xl">&#xe5d3;</span>
@@ -485,8 +485,18 @@ export default {
     showCollectionsButton() {
       return this.isBook && this.userCanUpdate
     },
+    isInToRead() {
+      return this.$store.getters['toRead/isInToRead'](this.libraryItemId)
+    },
     contextMenuItems() {
       const items = []
+
+      if (!this.isPodcast) {
+        items.push({
+          text: this.isInToRead ? this.$strings.LabelToReadListRemove : this.$strings.LabelToReadListAdd,
+          action: 'toggleToRead'
+        })
+      }
 
       if (this.showCollectionsButton) {
         items.push({
@@ -901,6 +911,18 @@ export default {
       }
       this.$store.commit('globals/setConfirmPrompt', payload)
     },
+    toggleToRead() {
+      const wasInToRead = this.isInToRead
+      this.$store
+        .dispatch(wasInToRead ? 'toRead/remove' : 'toRead/add', this.libraryItemId)
+        .then(() => {
+          this.$toast.success(wasInToRead ? this.$strings.ToastToReadListRemoveSuccess : this.$strings.ToastToReadListAddSuccess)
+        })
+        .catch((error) => {
+          console.error('Failed to update to-read list', error)
+          this.$toast.error(wasInToRead ? this.$strings.ToastToReadListRemoveFailed : this.$strings.ToastToReadListAddFailed)
+        })
+    },
     contextMenuAction({ action, data }) {
       if (action === 'collections') {
         this.$store.commit('setSelectedLibraryItem', this.libraryItem)
@@ -921,6 +943,8 @@ export default {
       } else if (action === 'share') {
         this.$store.commit('setSelectedLibraryItem', this.libraryItem)
         this.$store.commit('globals/setShareModal', this.mediaItemShare)
+      } else if (action === 'toggleToRead') {
+        this.toggleToRead()
       }
     },
     async postComment() {

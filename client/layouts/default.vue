@@ -628,6 +628,8 @@ export default {
 
     this.$store.dispatch('libraries/load')
 
+    this.$store.dispatch('toRead/load')
+
     this.initLocalStorage()
 
     this.checkVersionUpdate()

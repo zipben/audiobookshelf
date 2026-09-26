@@ -42,6 +42,12 @@
           </ui-tooltip>
         </nuxt-link>
 
+        <nuxt-link to="/to-read" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex items-center justify-center mx-1">
+          <ui-tooltip :text="$strings.HeaderToReadList" direction="bottom" class="flex items-center">
+            <span class="material-symbols text-2xl" aria-label="To-Read List" role="button">bookmarks</span>
+          </ui-tooltip>
+        </nuxt-link>
+
         <nuxt-link v-if="userIsAdminOrUp" to="/config" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex items-center justify-center mx-1">
           <ui-tooltip :text="$strings.HeaderSettings" direction="bottom" class="flex items-center">
             <span class="material-symbols text-2xl" aria-label="System Settings" role="button">&#xe8b8;</span>
