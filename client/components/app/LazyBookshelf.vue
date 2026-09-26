@@ -33,6 +33,10 @@
       </div>
     </div>
 
+    <div v-if="showAlphabetRail" class="fixed z-40 flex flex-col items-center justify-between py-1 w-5 rounded-full bg-black/30 select-none" :style="{ top: railTop + 'px', right: railRight + 'px', height: railHeight + 'px' }">
+      <button v-for="(letter, rank) in alphabetLetters" :key="letter" type="button" class="w-full flex-1 flex items-center justify-center font-mono leading-none hover:text-yellow-300" :class="rank === currentLetterRank ? 'text-yellow-300 font-bold' : 'text-gray-300'" style="font-size: 0.7rem" :aria-label="`Jump to ${letter}`" @click="jumpToLetter(rank)">{{ letter }}</button>
+    </div>
+
     <widgets-cover-size-widget class="fixed right-4 z-50" :style="{ bottom: streamLibraryItem ? '181px' : '16px' }" />
   </div>
 </template>
@@ -83,10 +87,19 @@ export default {
       lastTimestamp: 0,
       postScrollTimeout: null,
       currFirstEntityIndex: -1,
-      currLastEntityIndex: -1
+      currLastEntityIndex: -1,
+      alphabetLetters: ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'],
+      currentLetterRank: -1,
+      jumpToken: 0,
+      railTop: 0,
+      railRight: 0,
+      railHeight: 0
     }
   },
   watch: {
+    streamLibraryItem() {
+      this.$nextTick(this.updateRailPosition)
+    },
     '$route.query.filter'() {
       if (this.$route.query.filter && this.$route.query.filter !== this.filterBy) {
         this.$store.dispatch('user/updateUserSettings', { filterBy: this.$route.query.filter })
@@ -226,6 +239,15 @@ export default {
     },
     isScanningLibrary() {
       return !!this.$store.getters['tasks/getRunningLibraryScanTask'](this.currentLibraryId)
+    },
+    isAlphabeticalSort() {
+      if (this.entityName !== 'items') return false
+      if (this.orderBy === 'media.metadata.title') return true
+      return !this.isPodcast && ['media.metadata.authorName', 'media.metadata.authorNameLF'].includes(this.orderBy)
+    },
+    showAlphabetRail() {
+      // Only worth showing when the list is longer than a couple of screens
+      return this.initialized && this.isAlphabeticalSort && this.totalShelves > this.shelvesPerPage && this.railHeight > 200
     }
   },
   methods: {
@@ -414,7 +436,10 @@ export default {
       const firstPage = Math.floor(firstEntityIndex / this.booksPerFetch)
       const lastPage = Math.floor(lastEntityIndex / this.booksPerFetch)
       Promise.all([this.loadPage(firstPage), this.loadPage(lastPage)])
-        .then(() => this.mountEntities(firstEntityIndex, lastEntityIndex))
+        .then(() => {
+          this.mountEntities(firstEntityIndex, lastEntityIndex)
+          this.updateCurrentLetter(firstEntityIndex)
+        })
         .catch((error) => console.error('Failed to load page', error))
 
       this.postScrollTimeout = setTimeout(this.postScroll, 500)
@@ -437,6 +462,7 @@ export default {
       await this.loadPage(0)
       var lastBookIndex = Math.min(this.totalEntities, this.shelvesPerPage * this.entitiesPerShelf)
       this.mountEntities(0, lastBookIndex)
+      this.updateCurrentLetter(0)
 
       if (scrollPositionToRestore) {
         if (window.bookshelf) {
@@ -444,16 +470,29 @@ export default {
         }
       }
     },
+    removeEntityAt(index) {
+      // Splice keeps the unloaded (sparse) slots so cached pages stay aligned with their indexes
+      this.entities.splice(index, 1)
+      this.totalEntities--
+      this.updatePagesLoaded()
+      this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
+      this.executeRebuild()
+    },
     async rebuild() {
+      // Keep the first visible entity in view across the rebuild
+      const firstVisibleIndex = Math.max(0, this.currFirstEntityIndex)
       this.initSizeData()
-
-      var lastBookIndex = Math.min(this.totalEntities, this.booksPerFetch)
       this.destroyEntityComponents()
-      await this.loadPage(0)
+      this.currFirstEntityIndex = -1
+      this.currLastEntityIndex = -1
+
+      // Wait for the shelf count to re-render so the scroll position is not clamped
+      await this.$nextTick()
+      const shelfIndex = Math.min(Math.floor(firstVisibleIndex / this.entitiesPerShelf), Math.max(0, this.totalShelves - 1))
       if (window.bookshelf) {
-        window.bookshelf.scrollTop = 0
+        window.bookshelf.scrollTop = shelfIndex * this.shelfHeight
       }
-      this.mountEntities(0, lastBookIndex)
+      this.handleScroll(window.bookshelf ? window.bookshelf.scrollTop : 0)
     },
     buildSearchParams() {
       if (this.page === 'search' || this.page === 'collections') {
@@ -587,10 +626,7 @@ export default {
       if (this.entityName === 'items' || this.entityName === 'series-books') {
         var indexOf = this.entities.findIndex((ent) => ent && ent.id === libraryItem.id)
         if (indexOf >= 0) {
-          this.entities = this.entities.filter((ent) => ent.id !== libraryItem.id)
-          this.totalEntities--
-          this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
-          this.executeRebuild()
+          this.removeEntityAt(indexOf)
         }
       }
       this.routeToBookshelfIfLastIssueRemoved()
@@ -626,10 +662,7 @@ export default {
       console.log(`[LazyBookshelf] collectionRemoved ${collection.id}`, collection)
       var indexOf = this.entities.findIndex((ent) => ent && ent.id === collection.id)
       if (indexOf >= 0) {
-        this.entities = this.entities.filter((ent) => ent.id !== collection.id)
-        this.totalEntities--
-        this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
-        this.executeRebuild()
+        this.removeEntityAt(indexOf)
       }
     },
     playlistAdded(playlist) {
@@ -653,10 +686,7 @@ export default {
       console.log(`[LazyBookshelf] playlistRemoved ${playlist.id}`, playlist)
       var indexOf = this.entities.findIndex((ent) => ent && ent.id === playlist.id)
       if (indexOf >= 0) {
-        this.entities = this.entities.filter((ent) => ent.id !== playlist.id)
-        this.totalEntities--
-        this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
-        this.executeRebuild()
+        this.removeEntityAt(indexOf)
       }
     },
     authorAdded(author) {
@@ -680,10 +710,7 @@ export default {
       console.log(`[LazyBookshelf] authorRemoved ${author.id}`, author)
       const indexOf = this.entities.findIndex((ent) => ent && ent.id === author.id)
       if (indexOf >= 0) {
-        this.entities = this.entities.filter((ent) => ent.id !== author.id)
-        this.totalEntities--
-        this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
-        this.executeRebuild()
+        this.removeEntityAt(indexOf)
       }
     },
 
@@ -753,6 +780,7 @@ export default {
       if (this.totalEntities) {
         this.totalShelves = Math.ceil(this.totalEntities / this.entitiesPerShelf)
       }
+      this.updateRailPosition()
       return entitiesPerShelfBefore < this.entitiesPerShelf // Books per shelf has changed
     },
     async init(bookshelf) {
@@ -762,6 +790,7 @@ export default {
       await this.loadPage(0)
       var lastBookIndex = Math.min(this.totalEntities, this.shelvesPerPage * this.entitiesPerShelf)
       this.mountEntities(0, lastBookIndex)
+      this.updateCurrentLetter(0)
 
       // Set last scroll position for this bookshelf page
       if (this.$store.state.lastBookshelfScrollData[this.page] && window.bookshelf) {
@@ -879,6 +908,65 @@ export default {
       const shelfOffsetY = this.shelfPaddingHeight * this.sizeMultiplier
       const shelfOffsetX = (entityIndex - 1) * this.totalEntityCardWidth + this.bookshelfMarginLeft
       return `translate3d(${shelfOffsetX}px, ${shelfOffsetY}px, 0px)`
+    },
+    alphabetSortKey(entity) {
+      // Mirrors the server sort order in libraryItemsBookFilters.getOrder
+      const metadata = entity.media?.metadata || {}
+      if (this.orderBy === 'media.metadata.authorName') return metadata.authorName
+      if (this.orderBy === 'media.metadata.authorNameLF') return metadata.authorNameLF
+      if (entity.collapsedSeries) {
+        return this.sortingIgnorePrefix ? entity.collapsedSeries.nameIgnorePrefix : entity.collapsedSeries.name
+      }
+      return this.sortingIgnorePrefix ? metadata.titleIgnorePrefix : metadata.title
+    },
+    letterRank(entity) {
+      // 0 = '#', 1-26 = A-Z, 27 = anything sorting after Z (accented letters etc.) under SQLite NOCASE
+      const char = (this.alphabetSortKey(entity) || '').charAt(0).toUpperCase()
+      if (!char || char < 'A') return 0
+      if (char <= 'Z') return char.charCodeAt(0) - 64
+      return 27
+    },
+    async getEntityAt(index) {
+      await this.loadPage(Math.floor(index / this.booksPerFetch))
+      return this.entities[index]
+    },
+    async jumpToLetter(rank) {
+      const token = ++this.jumpToken
+      const matches = (entity) => (this.orderDesc ? this.letterRank(entity) <= rank : this.letterRank(entity) >= rank)
+
+      // Binary search for the first entity at or past this letter. Pages are cached so most probes are free
+      let lo = 0
+      let hi = this.totalEntities
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        const entity = await this.getEntityAt(mid)
+        if (token !== this.jumpToken) return
+        if (!entity) {
+          console.error('Alphabet jump failed to load entity', mid)
+          return
+        }
+        if (matches(entity)) hi = mid
+        else lo = mid + 1
+      }
+
+      const index = Math.min(lo, this.totalEntities - 1)
+      const bookshelf = document.getElementById('bookshelf')
+      if (bookshelf) bookshelf.scrollTop = Math.floor(index / this.entitiesPerShelf) * this.shelfHeight
+    },
+    updateCurrentLetter(firstEntityIndex) {
+      if (!this.isAlphabeticalSort) return
+      const entity = this.entities[firstEntityIndex]
+      if (entity) this.currentLetterRank = this.letterRank(entity)
+    },
+    updateRailPosition() {
+      const bookshelf = document.getElementById('bookshelf')
+      if (!bookshelf) return
+      const rect = bookshelf.getBoundingClientRect()
+      const scrollbarWidth = bookshelf.offsetWidth - bookshelf.clientWidth
+      this.railTop = rect.top + 8
+      this.railRight = window.innerWidth - rect.right + scrollbarWidth + 4
+      // Leave room for the cover size widget in the bottom right corner
+      this.railHeight = rect.height - 64
     },
     selectAllItems() {
       // Check if all visible items are already selected
