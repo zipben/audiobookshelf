@@ -1028,13 +1028,21 @@ class LibraryController {
     // and add up the counts for the name-keyed groups.
     const mergeById = (key, idFn) => {
       const seen = new Map()
-      for (const result of results) {
-        for (const match of result?.[key] || []) {
+      const lists = results.map((result) => result?.[key] || [])
+      const longest = lists.reduce((max, list) => Math.max(max, list.length), 0)
+      // Interleave rather than concatenate: taking each library's first match
+      // before any library's second stops one large library from filling the
+      // whole result set, which would hide every other library at low limits.
+      for (let i = 0; i < longest && seen.size < limit; i++) {
+        for (const list of lists) {
+          if (seen.size >= limit) break
+          const match = list[i]
+          if (!match) continue
           const id = idFn(match)
           if (id && !seen.has(id)) seen.set(id, match)
         }
       }
-      return [...seen.values()].slice(0, limit)
+      return [...seen.values()]
     }
     const mergeByName = (key, countKey) => {
       const seen = new Map()
