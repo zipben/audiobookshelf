@@ -115,6 +115,68 @@ class ToReadController {
   }
 
   /**
+   * POST: /api/to-read/collection/:collectionId
+   * Add every book in a collection to the current user's list.
+   *
+   * Mirrors the create-playlist-from-collection endpoint, including using the
+   * collection's own user-aware expansion so restricted books are left out.
+   * The collection itself is not touched: it is shared and library-scoped,
+   * while the to-read list is private, so this copies rather than moves.
+   *
+   * @param {ToReadControllerRequest} req
+   * @param {Response} res
+   */
+  static async addCollectionToReadItems(req, res) {
+    const collection = await Database.collectionModel.findByPk(req.params.collectionId)
+    if (!collection) {
+      return res.status(404).json({ error: 'Collection not found' })
+    }
+    if (!req.user.checkCanAccessLibrary(collection.libraryId)) {
+      Logger.warn(`[ToReadController] User "${req.user.username}" attempted to use collection ${collection.id} in inaccessible library ${collection.libraryId}`)
+      return res.status(404).json({ error: 'Collection not found' })
+    }
+
+    try {
+      const collectionExpanded = await collection.getOldJsonExpanded(req.user)
+      if (!collectionExpanded) {
+        // Happens when the user can access none of the books in the collection
+        return res.status(404).json({ error: 'Collection not found' })
+      }
+
+      const libraryItemIds = collectionExpanded.books.map((libraryItem) => libraryItem.id)
+      if (!libraryItemIds.length) {
+        return res.status(400).json({ error: 'Collection has no books' })
+      }
+
+      // Work out what is new so the response can say how much was actually
+      // added rather than silently swallowing the duplicates
+      const existing = await Database.toReadItemModel.findAll({
+        where: { userId: req.user.id, libraryItemId: libraryItemIds },
+        attributes: ['libraryItemId']
+      })
+      const existingIds = existing.map((toReadItem) => toReadItem.libraryItemId)
+      const idsToAdd = libraryItemIds.filter((id) => !existingIds.includes(id))
+
+      if (idsToAdd.length) {
+        await Database.toReadItemModel.bulkCreate(
+          idsToAdd.map((libraryItemId) => ({ userId: req.user.id, libraryItemId })),
+          { ignoreDuplicates: true }
+        )
+      }
+
+      Logger.info(`[ToReadController] Added ${idsToAdd.length} book(s) from collection "${collection.name}" to to-read list for user ${req.user.username}`)
+      res.json({
+        added: idsToAdd.length,
+        alreadyOnList: existingIds.length,
+        total: libraryItemIds.length
+      })
+    } catch (error) {
+      Logger.error(`[ToReadController] Failed to add collection ${req.params.collectionId} to to-read list for user ${req.user.id}`, error)
+      res.status(500).json({ error: 'Failed to add collection to to-read list' })
+    }
+  }
+
+  /**
    * DELETE: /api/to-read/:libraryItemId
    * Remove a library item from the current user's list.
    *

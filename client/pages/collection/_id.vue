@@ -119,6 +119,10 @@ export default {
         {
           text: this.$strings.MessagePlaylistCreateFromCollection,
           action: 'create-playlist'
+        },
+        {
+          text: this.$strings.MessageToReadListMigrateFromCollection,
+          action: 'migrate-to-read'
         }
       ]
       if (this.userIsAdminOrUp || this.rssFeed) {
@@ -152,7 +156,32 @@ export default {
         this.createPlaylistFromCollection()
       } else if (action === 'open-rss-feed') {
         this.showRSSFeedModal()
+      } else if (action === 'migrate-to-read') {
+        this.migrateToReadList()
       }
+    },
+    migrateToReadList() {
+      this.processing = true
+      this.$axios
+        .$post(`/api/to-read/collection/${this.collectionId}`)
+        .then((result) => {
+          // Resync the ids the rest of the UI reads so every book card in the
+          // collection flips to "Remove from To-Read" straight away
+          this.$store.dispatch('toRead/load')
+
+          if (!result.added) {
+            this.$toast.info(this.$strings.ToastToReadListMigrateAllPresent)
+          } else {
+            this.$toast.success(this.$getString('ToastToReadListMigrateSuccess', [result.added, result.total]))
+          }
+        })
+        .catch((error) => {
+          const errMsg = error.response?.data?.error || ''
+          this.$toast.error(errMsg || this.$strings.ToastToReadListMigrateFailed)
+        })
+        .finally(() => {
+          this.processing = false
+        })
     },
     createPlaylistFromCollection() {
       this.processing = true

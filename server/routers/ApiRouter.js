@@ -394,6 +394,7 @@ class ApiRouter {
     this.router.get('/to-read', ToReadController.getToReadItems)
     this.router.get('/to-read/ids', ToReadController.getToReadItemIds)
     this.router.post('/to-read', ToReadController.addToReadItem)
+    this.router.post('/to-read/collection/:collectionId', ToReadController.addCollectionToReadItems)
     this.router.delete('/to-read/:libraryItemId', ToReadController.removeToReadItem)
 
     //
