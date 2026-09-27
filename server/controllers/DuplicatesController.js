@@ -510,7 +510,7 @@ class DuplicatesController {
   }
 
   /**
-   * POST: /api/duplicates/delete
+   * POST: /api/duplicates/delete (also POST: /api/nerd-tinder/delete)
    * Remove the given books entirely (files go to the merge trash)
    *
    * Body: { libraryItemIds: string[] }

@@ -76,6 +76,11 @@ export default {
           path: '/config/duplicates'
         },
         {
+          id: 'config-nerd-tinder',
+          title: this.$strings.HeaderNerdTinder,
+          path: '/config/nerd-tinder'
+        },
+        {
           id: 'config-users',
           title: this.$strings.HeaderUsers,
           path: '/config/users'

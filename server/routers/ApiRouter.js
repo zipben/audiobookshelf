@@ -40,6 +40,7 @@ const DownloadClientController = require('../controllers/DownloadClientControlle
 const WishlistController = require('../controllers/WishlistController')
 const ToReadController = require('../controllers/ToReadController')
 const DuplicatesController = require('../controllers/DuplicatesController')
+const NerdTinderController = require('../controllers/NerdTinderController')
 
 class ApiRouter {
   constructor(Server) {
@@ -396,6 +397,17 @@ class ApiRouter {
     this.router.post('/duplicates/merge', DuplicatesController.middleware.bind(this), DuplicatesController.merge.bind(this))
     this.router.post('/duplicates/keep', DuplicatesController.middleware.bind(this), DuplicatesController.keep.bind(this))
     this.router.post('/duplicates/delete', DuplicatesController.middleware.bind(this), DuplicatesController.deleteAll.bind(this))
+
+    //
+    // Nerd Tinder Routes
+    //
+    this.router.post('/nerd-tinder/random', NerdTinderController.middleware.bind(this), NerdTinderController.random.bind(this))
+    this.router.post('/nerd-tinder/complete', NerdTinderController.middleware.bind(this), NerdTinderController.complete.bind(this))
+    this.router.get('/nerd-tinder/kept', NerdTinderController.middleware.bind(this), NerdTinderController.getKeptCount.bind(this))
+    this.router.delete('/nerd-tinder/kept', NerdTinderController.middleware.bind(this), NerdTinderController.clearKept.bind(this))
+    this.router.get('/nerd-tinder/series-books/:id', NerdTinderController.middleware.bind(this), NerdTinderController.seriesBooks.bind(this))
+    // Deleting reuses the duplicates removal, which moves files to the merge trash
+    this.router.post('/nerd-tinder/delete', NerdTinderController.middleware.bind(this), DuplicatesController.deleteAll.bind(this))
 
     //
     // To-Read List Routes

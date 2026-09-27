@@ -185,6 +185,11 @@ class Database {
     return this.models.toReadItem
   }
 
+  /** @type {typeof import('./models/NerdTinderKeptItem')} */
+  get nerdTinderKeptItemModel() {
+    return this.models.nerdTinderKeptItem
+  }
+
   /**
    * Check if db file exists
    * @returns {boolean}
@@ -372,6 +377,7 @@ class Database {
     require('./models/WishlistItem').init(this.sequelize)
     require('./models/PendingDownload').init(this.sequelize)
     require('./models/ToReadItem').init(this.sequelize)
+    require('./models/NerdTinderKeptItem').init(this.sequelize)
 
     // Set up associations after all models are initialized
     Object.values(this.sequelize.models).forEach(model => {
