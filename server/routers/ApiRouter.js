@@ -39,6 +39,7 @@ const JackettController = require('../controllers/JackettController')
 const DownloadClientController = require('../controllers/DownloadClientController')
 const WishlistController = require('../controllers/WishlistController')
 const ToReadController = require('../controllers/ToReadController')
+const DuplicatesController = require('../controllers/DuplicatesController')
 
 class ApiRouter {
   constructor(Server) {
@@ -387,6 +388,14 @@ class ApiRouter {
     this.router.post('/wishlist', WishlistController.addWishlistItem)
     this.router.put('/wishlist/:id', WishlistController.updateWishlistItem)
     this.router.delete('/wishlist/:id', WishlistController.deleteWishlistItem)
+
+    //
+    // Duplicate Item Routes
+    //
+    this.router.get('/duplicates', DuplicatesController.middleware.bind(this), DuplicatesController.getDuplicates.bind(this))
+    this.router.post('/duplicates/merge', DuplicatesController.middleware.bind(this), DuplicatesController.merge.bind(this))
+    this.router.post('/duplicates/keep', DuplicatesController.middleware.bind(this), DuplicatesController.keep.bind(this))
+    this.router.post('/duplicates/delete', DuplicatesController.middleware.bind(this), DuplicatesController.deleteAll.bind(this))
 
     //
     // To-Read List Routes

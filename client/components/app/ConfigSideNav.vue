@@ -71,6 +71,11 @@ export default {
           path: '/config/move-items'
         },
         {
+          id: 'config-duplicates',
+          title: this.$strings.HeaderDuplicates,
+          path: '/config/duplicates'
+        },
+        {
           id: 'config-users',
           title: this.$strings.HeaderUsers,
           path: '/config/users'
