@@ -504,6 +504,12 @@ export default {
           action: 'collections'
         })
       }
+      if (this.userIsAdminOrUp && !this.isPodcast && this.$store.state.libraries.libraries.filter((lib) => lib.mediaType === 'book').length > 1) {
+        items.push({
+          text: this.$strings.ButtonMoveToLibrary,
+          action: 'move-library'
+        })
+      }
 
       if (!this.isPodcast && this.tracks.length) {
         items.push({
@@ -945,6 +951,8 @@ export default {
         this.$store.commit('globals/setShareModal', this.mediaItemShare)
       } else if (action === 'toggleToRead') {
         this.toggleToRead()
+      } else if (action === 'move-library') {
+        this.$eventBus.$emit('move-library-item', { id: this.libraryItem.id, libraryId: this.libraryItem.libraryId })
       }
     },
     async postComment() {

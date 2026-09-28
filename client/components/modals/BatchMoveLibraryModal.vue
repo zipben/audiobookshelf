@@ -38,6 +38,11 @@ export default {
     selectedMediaItems: {
       type: Array,
       default: () => []
+    },
+    // Library the items are in, when it isn't the one being browsed (e.g. from an item page)
+    sourceLibraryId: {
+      type: String,
+      default: null
     }
   },
   data() {
@@ -65,7 +70,7 @@ export default {
       return this.selectedMediaItems.length
     },
     currentLibraryId() {
-      return this.$store.state.libraries.currentLibraryId
+      return this.sourceLibraryId || this.$store.state.libraries.currentLibraryId
     },
     bookLibraries() {
       return this.$store.state.libraries.libraries.filter((lib) => lib.mediaType === 'book')

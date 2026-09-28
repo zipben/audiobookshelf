@@ -538,6 +538,12 @@ export default {
             text: this.$strings.LabelAddToCollection
           })
         }
+        if (this.canMoveToLibrary) {
+          items.push({
+            func: 'moveToLibrary',
+            text: this.$strings.ButtonMoveToLibrary
+          })
+        }
         if (this.numTracks) {
           items.push({
             func: 'openPlaylists',
@@ -615,6 +621,11 @@ export default {
       }
 
       return items
+    },
+    canMoveToLibrary() {
+      // Moving is admin only, books only, and needs another book library to move to
+      if (!this.userIsAdminOrUp || this.isPodcast) return false
+      return this.store.state.libraries.libraries.filter((lib) => lib.mediaType === 'book').length > 1
     },
     _socket() {
       return this.$root.socket || this.$nuxt.$root.socket
@@ -766,6 +777,10 @@ export default {
     },
     editPodcast() {
       this.$emit('editPodcast', this.libraryItem)
+    },
+    moveToLibrary() {
+      const eventBus = this.$eventBus || this.$nuxt.$eventBus
+      eventBus.$emit('move-library-item', { id: this.libraryItemId, libraryId: this.libraryId })
     },
     rescan() {
       if (this.processing) return

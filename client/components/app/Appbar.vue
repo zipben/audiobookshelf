@@ -120,7 +120,7 @@
     <modals-batch-apply-tags-modal v-model="showApplyTagsModal" :selected-media-items="selectedMediaItems" @tagsApplied="tagsApplied" />
 
     <!-- Move to Library Modal -->
-    <modals-batch-move-library-modal v-model="showMoveLibraryModal" :selected-media-items="selectedMediaItems" @itemsMoved="itemsMoved" />
+    <modals-batch-move-library-modal v-model="showMoveLibraryModal" :selected-media-items="singleMoveItem ? [singleMoveItem] : selectedMediaItems" :source-library-id="singleMoveItem ? singleMoveItem.libraryId : null" @itemsMoved="itemsMoved" />
   </div>
 </template>
 
@@ -131,7 +131,8 @@ export default {
       totalEntities: 0,
       showProfileDropdown: false,
       showApplyTagsModal: false,
-      showMoveLibraryModal: false
+      showMoveLibraryModal: false,
+      singleMoveItem: null
     }
   },
   computed: {
@@ -443,10 +444,22 @@ export default {
       this.showApplyTagsModal = true
     },
     batchMoveLibraryClick() {
+      this.singleMoveItem = null
+      this.showMoveLibraryModal = true
+    },
+    // A single item's menu asked to move it ({ id, libraryId })
+    moveSingleItem(item) {
+      this.singleMoveItem = item
       this.showMoveLibraryModal = true
     },
     itemsMoved() {
       // Items left this library - clear the selection and refresh the bookshelf
+      if (this.singleMoveItem) {
+        // A single item's menu move leaves any batch selection alone
+        this.singleMoveItem = null
+        this.$eventBus.$emit('bookshelf_refresh')
+        return
+      }
       this.$store.commit('globals/resetSelectedMediaItems', [])
       this.$eventBus.$emit('bookshelf_clear_selection')
       this.$eventBus.$emit('bookshelf_refresh')
@@ -491,6 +504,7 @@ export default {
   },
   mounted() {
     this.$eventBus.$on('bookshelf-total-entities', this.setBookshelfTotalEntities)
+    this.$eventBus.$on('move-library-item', this.moveSingleItem)
     // Close dropdown when clicking outside
     this.handleClickOutside = (e) => {
       if (!this.$el.contains(e.target)) {
@@ -501,6 +515,7 @@ export default {
   },
   beforeDestroy() {
     this.$eventBus.$off('bookshelf-total-entities', this.setBookshelfTotalEntities)
+    this.$eventBus.$off('move-library-item', this.moveSingleItem)
     // Remove event listener with proper reference
     if (this.handleClickOutside) {
       document.removeEventListener('click', this.handleClickOutside)
