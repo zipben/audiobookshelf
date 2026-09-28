@@ -22,6 +22,7 @@ const TaskManager = require('../managers/TaskManager')
  * @property {string} [asin] - This override is currently unused in Abs clients
  * @property {boolean} [overrideCover]
  * @property {boolean} [overrideDetails]
+ * @property {Object} [matchData] - Book search result to apply instead of searching
  */
 
 class Scanner {
@@ -52,7 +53,8 @@ class Scanner {
       const searchISBN = options.isbn || libraryItem.media.isbn
       const searchASIN = options.asin || libraryItem.media.asin
 
-      const results = await BookFinder.search(libraryItem, provider, searchTitle, searchAuthor, searchISBN, searchASIN, { maxFuzzySearches: 2 })
+      // A caller that already picked a search result (e.g. Nerd Tinder stepping through results) passes it in
+      const results = options.matchData ? [options.matchData] : await BookFinder.search(libraryItem, provider, searchTitle, searchAuthor, searchISBN, searchASIN, { maxFuzzySearches: 2 })
       if (!results.length) {
         return {
           warning: `No ${provider} match found`

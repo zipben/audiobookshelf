@@ -54,7 +54,12 @@
               <span class="material-symbols text-xl">undo</span>
             </button>
           </ui-tooltip>
-          <ui-tooltip :text="`${$strings.ButtonMatch} (↑)`" direction="top">
+          <ui-tooltip :text="`${$strings.ButtonNerdTinderRevertMatch} (↓)`" direction="top">
+            <button type="button" class="h-10 w-10 mx-2 rounded-full border border-gray-500 text-gray-300 hover:bg-white/10 flex items-center justify-center disabled:opacity-40" :disabled="!current || !!matchingId || matchIndex[current.id] === undefined" :aria-label="$strings.ButtonNerdTinderRevertMatch" @click="revertCurrent">
+              <span class="material-symbols text-xl">settings_backup_restore</span>
+            </button>
+          </ui-tooltip>
+          <ui-tooltip :text="`${matchIndex[current && current.id] >= 0 ? $strings.ButtonNerdTinderNextMatch : $strings.ButtonMatch} (↑)`" direction="top">
             <button type="button" class="h-10 w-10 ml-2 mr-6 rounded-full border border-gray-500 text-gray-300 hover:bg-white/10 flex items-center justify-center disabled:opacity-40" :disabled="!current || !!matchingId" :aria-label="$strings.ButtonMatch" @click="matchCurrent">
               <span class="material-symbols text-xl">manage_search</span>
             </button>
@@ -135,7 +140,9 @@ export default {
       leaveDirection: 'left',
       matchingId: null,
       flaggedCount: 0,
-      matchStatus: {}
+      matchStatus: {},
+      // Search result index applied to each book matched this session (-1 once reverted to its original details)
+      matchIndex: {}
     }
   },
   computed: {
@@ -174,7 +181,7 @@ export default {
     },
     saveSession() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ libraryId: this.libraryId, keptIds: this.keptIds, toDelete: this.toDelete }))
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ libraryId: this.libraryId, keptIds: this.keptIds, toDelete: this.toDelete, matchIndex: this.matchIndex }))
       } catch (error) {
         // Remembering the session across reloads is only a convenience
       }
@@ -186,6 +193,7 @@ export default {
         this.libraryId = session.libraryId || ''
         this.keptIds = Array.isArray(session.keptIds) ? session.keptIds : []
         this.toDelete = Array.isArray(session.toDelete) ? session.toDelete : []
+        this.matchIndex = session.matchIndex && typeof session.matchIndex === 'object' ? session.matchIndex : {}
       } catch (error) {
         // Ignore unreadable or unavailable storage
       }
@@ -257,23 +265,46 @@ export default {
       this.saveSession()
       if (this.current && addedIds.has(this.current.id)) this.advance()
     },
+    // First press matches the book; each press after that moves on to the next search result
     async matchCurrent() {
       if (!this.current || this.matchingId || this.mode !== 'swipe') return
       const item = this.current
       const provider = this.$store.getters['libraries/getLibraryProvider'](item.libraryId) || 'google'
+      const fresh = this.matchIndex[item.id] === undefined
+      const index = fresh ? 0 : this.matchIndex[item.id] + 1
       this.matchingId = item.id
       try {
-        const data = await this.$axios.$post(`/api/items/${item.id}/match`, { provider, overrideCover: true, overrideDetails: true })
-        if (data.warning) {
+        const data = await this.$axios.$post(`/api/nerd-tinder/items/${item.id}/match`, { provider, index, fresh })
+        if (fresh) this.matchIndex = { ...this.matchIndex, [item.id]: -1 }
+        if (!data.item) {
           this.setMatchStatus(item.id, false, data.warning)
-        } else if (!data.updated) {
-          this.setMatchStatus(item.id, true, `${provider}: ${this.$strings.ToastNoUpdatesNecessary}`)
         } else {
-          this.applyMatchedItem(item, data.libraryItem)
-          this.setMatchStatus(item.id, true, `${this.$strings.LabelMatched} (${provider})`)
+          this.applyTinderItem(item, data.item)
+          this.matchIndex = { ...this.matchIndex, [item.id]: data.index }
+          const text = `${this.$strings.LabelMatched} (${provider}) ${this.$getString('LabelNerdTinderMatchOf', [data.index + 1, data.matchCount])}`
+          this.setMatchStatus(item.id, !data.warning, data.warning ? `${text}: ${data.warning}` : text)
         }
+        this.saveSession()
       } catch (error) {
         console.error('Failed to match item', error)
+        this.setMatchStatus(item.id, false, this.$strings.ToastFailedToUpdate)
+      } finally {
+        this.matchingId = null
+      }
+    },
+    async revertCurrent() {
+      if (!this.current || this.matchingId || this.mode !== 'swipe') return
+      const item = this.current
+      if (this.matchIndex[item.id] === undefined) return
+      this.matchingId = item.id
+      try {
+        const data = await this.$axios.$post(`/api/nerd-tinder/items/${item.id}/revert`)
+        this.applyTinderItem(item, data.item)
+        this.matchIndex = { ...this.matchIndex, [item.id]: -1 }
+        this.setMatchStatus(item.id, true, this.$strings.MessageNerdTinderRevertedMatch)
+        this.saveSession()
+      } catch (error) {
+        console.error('Failed to revert match', error)
         this.setMatchStatus(item.id, false, this.$strings.ToastFailedToUpdate)
       } finally {
         this.matchingId = null
@@ -282,20 +313,10 @@ export default {
     setMatchStatus(itemId, ok, text) {
       this.matchStatus = { ...this.matchStatus, [itemId]: { ok, text } }
     },
-    // Copy matched details from the match endpoint's item JSON onto the card
-    applyMatchedItem(item, libraryItem) {
-      const media = libraryItem.media
-      const metadata = media.metadata
-      item.updatedAt = libraryItem.updatedAt || Date.now()
-      Object.assign(item.media, {
-        title: metadata.title,
-        subtitle: metadata.subtitle,
-        authors: (metadata.authors || []).map((au) => au.name),
-        series: (metadata.series || []).map((se) => (se.sequence ? `${se.name} #${se.sequence}` : se.name)),
-        description: metadata.description,
-        publishedYear: metadata.publishedYear,
-        hasCover: !!media.coverPath
-      })
+    // Copy the book's updated details onto the card
+    applyTinderItem(item, updated) {
+      item.updatedAt = updated.updatedAt || Date.now()
+      Object.assign(item.media, updated.media)
     },
     undo() {
       const last = this.history.pop()
@@ -336,6 +357,7 @@ export default {
       this.keptIds = []
       this.toDelete = []
       this.history = []
+      this.matchIndex = {}
       this.mode = 'swipe'
       this.saveSession()
       this.resetBrowsing()
@@ -413,6 +435,7 @@ export default {
       else if (event.key === 'ArrowRight') this.decide('keep')
       else if (event.key === 'Backspace') this.undo()
       else if (event.key === 'ArrowUp') this.matchCurrent()
+      else if (event.key === 'ArrowDown') this.revertCurrent()
       else return
       event.preventDefault()
     }

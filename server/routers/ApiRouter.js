@@ -406,6 +406,8 @@ class ApiRouter {
     this.router.get('/nerd-tinder/kept', NerdTinderController.middleware.bind(this), NerdTinderController.getKeptCount.bind(this))
     this.router.delete('/nerd-tinder/kept', NerdTinderController.middleware.bind(this), NerdTinderController.clearKept.bind(this))
     this.router.get('/nerd-tinder/series-books/:id', NerdTinderController.middleware.bind(this), NerdTinderController.seriesBooks.bind(this))
+    this.router.post('/nerd-tinder/items/:id/match', NerdTinderController.middleware.bind(this), NerdTinderController.matchItem.bind(this))
+    this.router.post('/nerd-tinder/items/:id/revert', NerdTinderController.middleware.bind(this), NerdTinderController.revertItem.bind(this))
     // Deleting reuses the duplicates removal, which moves files to the merge trash
     this.router.post('/nerd-tinder/delete', NerdTinderController.middleware.bind(this), DuplicatesController.deleteAll.bind(this))
 
