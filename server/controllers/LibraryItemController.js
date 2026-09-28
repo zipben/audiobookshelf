@@ -687,12 +687,22 @@ class LibraryItemController {
     const results = []
     const affectedLibraryIds = new Set([targetLibraryId])
 
+    const oldAuthorIds = []
+    const oldSeriesIds = []
     for (const libraryItem of itemsToMove) {
       const sourceLibraryId = libraryItem.libraryId
-      const { success, error } = await moveLibraryItemToFolder(libraryItem, targetLibrary, targetFolder)
-      if (success) affectedLibraryIds.add(sourceLibraryId)
-      results.push({ id: libraryItem.id, title: libraryItem.media?.title, success, error })
+      const moveResult = await moveLibraryItemToFolder(libraryItem, targetLibrary, targetFolder)
+      if (moveResult.success) {
+        affectedLibraryIds.add(sourceLibraryId)
+        oldAuthorIds.push(...moveResult.oldAuthorIds)
+        oldSeriesIds.push(...moveResult.oldSeriesIds)
+      }
+      results.push({ id: libraryItem.id, title: libraryItem.media?.title, success: moveResult.success, error: moveResult.error })
     }
+
+    // Authors and series left behind in the old library with no books
+    if (oldSeriesIds.length) await this.checkRemoveEmptySeries([...new Set(oldSeriesIds)])
+    if (oldAuthorIds.length) await this.checkRemoveAuthorsWithNoBooks([...new Set(oldAuthorIds)])
 
     // Refresh filter data for every library that gained or lost items
     for (const libraryId of affectedLibraryIds) {

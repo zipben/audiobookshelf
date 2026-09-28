@@ -316,11 +316,15 @@ class DuplicatesController {
     affectedLibraryIds.add(targetLibrary.id)
 
     // 1. Put the base item in the chosen library first so everything else lands in its final folder
+    const movedAuthorIds = []
+    const movedSeriesIds = []
     if (baseItem.libraryId !== targetLibrary.id) {
-      const { success, error } = await moveLibraryItemToFolder(baseItem, targetLibrary, targetFolder)
-      if (!success) {
-        return res.status(500).send(`Failed to move merged item to library: ${error}`)
+      const moveResult = await moveLibraryItemToFolder(baseItem, targetLibrary, targetFolder)
+      if (!moveResult.success) {
+        return res.status(500).send(`Failed to move merged item to library: ${moveResult.error}`)
       }
+      movedAuthorIds.push(...moveResult.oldAuthorIds)
+      movedSeriesIds.push(...moveResult.oldSeriesIds)
     }
 
     const basePath = filePathToPOSIX(baseItem.path)
@@ -363,6 +367,8 @@ class DuplicatesController {
 
       // 5. Remove the other items, keeping to-read entries by pointing them at the base item
       const { authorIds, seriesIds } = await removeDuplicateItems(this, baseItem, otherItems, trashDir)
+      authorIds.push(...movedAuthorIds)
+      seriesIds.push(...movedSeriesIds)
 
       // 6. Rescan so the base item picks up its new file set
       if (!baseItem.isFile) {

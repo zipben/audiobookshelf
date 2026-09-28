@@ -5,6 +5,7 @@ const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
 const Watcher = require('../Watcher')
 const { filePathToPOSIX } = require('./fileUtils')
+const libraryItemsBookFilters = require('./queries/libraryItemsBookFilters')
 
 /**
  * Rewrite an absolute path that lives under `oldBase` so it lives under `newBase` instead.
@@ -26,13 +27,48 @@ function rewritePathBase(p, oldBase, newBase) {
 }
 
 /**
+ * Authors and series belong to a library, so a book moved to another library has to be linked
+ * to the target library's author and series records (created if missing). The link rows are
+ * re-pointed rather than recreated so author order and series sequence are kept.
+ *
+ * @param {import('../models/Book')} book expanded with authors and series
+ * @param {string} targetLibraryId
+ * @returns {Promise<{oldAuthorIds: string[], oldSeriesIds: string[]}>} records the book no longer uses
+ */
+async function relinkAuthorsAndSeries(book, targetLibraryId) {
+  const oldAuthorIds = []
+  const oldSeriesIds = []
+
+  for (const author of book.authors || []) {
+    if (author.libraryId === targetLibraryId) continue
+    const { author: targetAuthor } = await Database.authorModel.findOrCreateByNameAndLibrary(author.name, targetLibraryId)
+    await Database.bookAuthorModel.update({ authorId: targetAuthor.id }, { where: { bookId: book.id, authorId: author.id } })
+    Database.addAuthorToFilterData(targetLibraryId, targetAuthor.name, targetAuthor.id)
+    oldAuthorIds.push(author.id)
+  }
+
+  for (const series of book.series || []) {
+    if (series.libraryId === targetLibraryId) continue
+    const targetSeries = await Database.seriesModel.findOrCreateByNameAndLibrary(series.name, targetLibraryId)
+    await Database.bookSeriesModel.update({ seriesId: targetSeries.id }, { where: { bookId: book.id, seriesId: series.id } })
+    Database.addSeriesToFilterData(targetLibraryId, targetSeries.name, targetSeries.id)
+    oldSeriesIds.push(series.id)
+  }
+
+  return { oldAuthorIds, oldSeriesIds }
+}
+
+/**
  * Move a book library item into a folder of another library, moving its files on disk and
  * rewriting the stored absolute paths. The item id, media and user progress are preserved.
  *
  * @param {import('../models/LibraryItem')} libraryItem expanded library item
  * @param {import('../models/Library')} targetLibrary
  * @param {import('../models/LibraryFolder')} targetFolder
- * @returns {Promise<{success: boolean, error: string|null}>}
+ * Callers should pass `oldAuthorIds` / `oldSeriesIds` from the result to the ApiRouter's
+ * checkRemoveAuthorsWithNoBooks / checkRemoveEmptySeries so emptied records are cleaned up.
+ *
+ * @returns {Promise<{success: boolean, error: string|null, oldAuthorIds?: string[], oldSeriesIds?: string[]}>}
  */
 async function moveLibraryItemToFolder(libraryItem, targetLibrary, targetFolder) {
   if (libraryItem.mediaType !== 'book') {
@@ -112,9 +148,15 @@ async function moveLibraryItemToFolder(libraryItem, targetLibrary, targetFolder)
       await book.save()
     }
 
+    const { oldAuthorIds, oldSeriesIds } = await relinkAuthorsAndSeries(book, targetLibrary.id)
+
+    // Library item counts are cached per query and only cleared when a book is created or
+    // destroyed, so without this the old library keeps counting the moved book
+    libraryItemsBookFilters.clearCountCache('move')
+
     Logger.info(`[moveLibraryItem] Moved library item "${book.title}" (${libraryItem.id}) to library "${targetLibrary.name}" at "${newItemPath}"`)
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
-    return { success: true, error: null }
+    SocketAuthority.libraryItemEmitter('item_updated', await Database.libraryItemModel.getExpandedById(libraryItem.id))
+    return { success: true, error: null, oldAuthorIds, oldSeriesIds }
   } catch (error) {
     // Files were already moved - the DB is now out of sync with disk for this item.
     Logger.error(`[moveLibraryItem] Moved files for "${libraryItem.id}" but failed to update database. Item may need a re-scan.`, error)
@@ -127,5 +169,6 @@ async function moveLibraryItemToFolder(libraryItem, targetLibrary, targetFolder)
 
 module.exports = {
   rewritePathBase,
+  relinkAuthorsAndSeries,
   moveLibraryItemToFolder
 }
