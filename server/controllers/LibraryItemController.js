@@ -6,11 +6,12 @@ const uaParserJs = require('../libs/uaParser')
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
+const Watcher = require('../Watcher')
 
 const zipHelpers = require('../utils/zipHelpers')
 const { reqSupportsWebp, clampPositiveInt } = require('../utils/index')
 const { ScanResult, AudioMimeType } = require('../utils/constants')
-const { getAudioMimeTypeFromExtname, encodeUriPath } = require('../utils/fileUtils')
+const { getAudioMimeTypeFromExtname, encodeUriPath, filePathToPOSIX } = require('../utils/fileUtils')
 const LibraryItemScanner = require('../scanner/LibraryItemScanner')
 const AudioFileScanner = require('../scanner/AudioFileScanner')
 const Scanner = require('../scanner/Scanner')
@@ -1312,6 +1313,104 @@ class LibraryItemController {
 
     SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
     res.sendStatus(200)
+  }
+
+  /**
+   * POST api/items/:id/ebook/:fileid/promote
+   * Admin only. Move an ebook file out of this book into a new folder next to the book's folder,
+   * named after the file, and scan that folder in as its own book.
+   *
+   * @param {LibraryItemControllerRequestWithFile} req
+   * @param {Response} res
+   */
+  async promoteEbookFile(req, res) {
+    if (!req.user.isAdminOrUp) {
+      Logger.error(`[LibraryItemController] Non-admin user "${req.user.username}" attempted to promote an ebook file`)
+      return res.sendStatus(403)
+    }
+    const libraryItem = req.libraryItem
+    const libraryFile = req.libraryFile
+    if (!libraryItem.isBook) {
+      return res.status(400).send('Only books can have ebook files promoted')
+    }
+    if (libraryItem.isFile) {
+      return res.status(400).send('This book is a single file and cannot be split')
+    }
+    if (!libraryFile?.isEBookFile) {
+      return res.status(400).send('Invalid ebook file id')
+    }
+    const otherMediaFiles = libraryItem.libraryFiles.filter((lf) => lf.ino !== libraryFile.ino && (lf.fileType === 'ebook' || lf.fileType === 'audio'))
+    if (!otherMediaFiles.length) {
+      return res.status(400).send('This is the only file in the book')
+    }
+
+    const library = await Database.libraryModel.findByPk(libraryItem.libraryId)
+    const folder = await Database.libraryFolderModel.findByPk(libraryItem.libraryFolderId)
+    if (!library || !folder) {
+      Logger.error(`[LibraryItemController] promoteEbookFile: Library or library folder not found for item "${libraryItem.id}"`)
+      return res.sendStatus(500)
+    }
+
+    const oldItemPath = filePathToPOSIX(libraryItem.path)
+    const oldFilePath = filePathToPOSIX(libraryFile.metadata.path)
+    const filename = Path.basename(oldFilePath)
+    // Name the new folder after the file, adding " (2)", " (3)"... when that name is taken,
+    // which includes the common case of the file being named the same as the book's folder
+    const baseItemPath = Path.posix.join(Path.posix.dirname(oldItemPath), Path.parse(filename).name)
+    let newItemPath = baseItemPath
+    for (let n = 2; await fs.pathExists(newItemPath); n++) {
+      newItemPath = `${baseItemPath} (${n})`
+    }
+    const newFilePath = Path.posix.join(newItemPath, filename)
+
+    // Keep the watcher from reacting to the move, the scan below picks up the new folder
+    Watcher.addIgnoreDir(oldItemPath)
+    Watcher.addIgnoreDir(newItemPath)
+    try {
+      try {
+        await fs.ensureDir(newItemPath)
+        await fs.move(oldFilePath, newFilePath, { overwrite: false })
+      } catch (error) {
+        Logger.error(`[LibraryItemController] promoteEbookFile: Failed to move "${oldFilePath}" to "${newFilePath}"`, error)
+        await fs.remove(newItemPath).catch(() => {})
+        return res.status(500).send('Failed to move the file on disk')
+      }
+      Logger.info(`[LibraryItemController] User "${req.user.username}" promoted ebook file "${oldFilePath}" to "${newFilePath}"`)
+
+      // Drop the file from the original book, and if it was the primary ebook pick a new one
+      // from what is left the same way the scanner does (prefer epub)
+      libraryItem.libraryFiles = libraryItem.libraryFiles.filter((lf) => lf.ino !== libraryFile.ino)
+      if (libraryItem.media.ebookFile?.ino === libraryFile.ino) {
+        const remainingEbooks = libraryItem.libraryFiles.filter((lf) => lf.fileType === 'ebook')
+        const nextEbook = library.settings.audiobooksOnly ? null : remainingEbooks.find((lf) => lf.metadata.ext.slice(1).toLowerCase() === 'epub') || remainingEbooks[0]
+        let primaryEbookFile = null
+        if (nextEbook) {
+          nextEbook.isSupplementary = false
+          primaryEbookFile = { ...nextEbook }
+          delete primaryEbookFile.isSupplementary
+          delete primaryEbookFile.fileType
+          primaryEbookFile.ebookFormat = nextEbook.metadata.ext.slice(1).toLowerCase()
+        }
+        libraryItem.media.ebookFile = primaryEbookFile
+        libraryItem.media.changed('ebookFile', true)
+        await libraryItem.media.save()
+      }
+      libraryItem.changed('libraryFiles', true)
+      libraryItem.isMissing = !libraryItem.media.hasMediaFiles
+      await libraryItem.save()
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+
+      const newLibraryItem = await LibraryItemScanner.scanPotentialNewLibraryItem(newItemPath, library, folder, false)
+      if (!newLibraryItem) {
+        Logger.error(`[LibraryItemController] promoteEbookFile: Moved file to "${newFilePath}" but the scan did not create a book`)
+        return res.status(500).send('File was moved but no book was created - run a library scan')
+      }
+      SocketAuthority.libraryItemEmitter('item_added', newLibraryItem)
+      res.json(newLibraryItem.toOldJSONExpanded())
+    } finally {
+      Watcher.removeIgnoreDir(oldItemPath)
+      Watcher.removeIgnoreDir(newItemPath)
+    }
   }
 
   /**

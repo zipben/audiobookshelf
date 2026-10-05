@@ -75,6 +75,12 @@ export default {
           action: 'delete'
         })
       }
+      if (this.userIsAdmin) {
+        items.push({
+          text: this.$strings.ButtonPromote,
+          action: 'promote'
+        })
+      }
       return items
     }
   },
@@ -89,6 +95,8 @@ export default {
         this.downloadLibraryFile()
       } else if (action === 'updateStatus') {
         this.updateEbookStatus()
+      } else if (action === 'promote') {
+        this.promoteEbookFile()
       }
     },
     updateEbookStatus() {
@@ -120,6 +128,30 @@ export default {
               .catch((error) => {
                 console.error('Failed to delete file', error)
                 this.$toast.error(this.$strings.ToastDeleteFileFailed)
+              })
+              .finally(() => {
+                this.processing = false
+              })
+          }
+        },
+        type: 'yesNo'
+      }
+      this.$store.commit('globals/setConfirmPrompt', payload)
+    },
+    promoteEbookFile() {
+      const payload = {
+        message: this.$strings.MessageConfirmPromoteEbookFile,
+        callback: (confirmed) => {
+          if (confirmed) {
+            this.processing = true
+            this.$axios
+              .$post(`/api/items/${this.libraryItemId}/ebook/${this.file.ino}/promote`)
+              .then((newLibraryItem) => {
+                this.$toast.success(this.$getString('ToastPromoteEbookFileSuccess', [newLibraryItem.media.metadata.title]))
+              })
+              .catch((error) => {
+                console.error('Failed to promote ebook file', error)
+                this.$toast.error(error.response?.data || this.$strings.ToastPromoteEbookFileFailed)
               })
               .finally(() => {
                 this.processing = false
