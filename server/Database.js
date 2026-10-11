@@ -190,6 +190,11 @@ class Database {
     return this.models.nerdTinderKeptItem
   }
 
+  /** @type {typeof import('./models/ReadAlongLink')} */
+  get readAlongLinkModel() {
+    return this.models.readAlongLink
+  }
+
   /**
    * Check if db file exists
    * @returns {boolean}
@@ -378,6 +383,7 @@ class Database {
     require('./models/PendingDownload').init(this.sequelize)
     require('./models/ToReadItem').init(this.sequelize)
     require('./models/NerdTinderKeptItem').init(this.sequelize)
+    require('./models/ReadAlongLink').init(this.sequelize)
 
     // Set up associations after all models are initialized
     Object.values(this.sequelize.models).forEach(model => {

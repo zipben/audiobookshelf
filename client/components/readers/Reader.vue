@@ -7,6 +7,9 @@
       <button v-if="hasSettings" @click="openSettings" type="button" aria-label="Ereader settings" class="mx-4 inline-flex opacity-80 hover:opacity-100">
         <span class="material-symbols text-1.5xl">settings</span>
       </button>
+      <button v-if="isEpub" @click="openJumpTo" type="button" :aria-label="$strings.HeaderJumpTo" class="inline-flex opacity-80 hover:opacity-100">
+        <span class="material-symbols text-1.5xl">my_location</span>
+      </button>
     </div>
 
     <div class="absolute top-4 left-1/2 transform -translate-x-1/2">
@@ -70,6 +73,24 @@
         </div>
       </div>
     </div>
+
+    <!-- jump to modal -->
+    <modals-modal v-model="showJumpTo" name="ereader-jump-to-modal" :width="400" :height="'unset'" :processing="jumping">
+      <template #outer>
+        <div class="absolute top-0 left-0 p-5 w-3/4 overflow-hidden">
+          <p class="text-xl md:text-3xl text-white truncate">{{ $strings.HeaderJumpTo }}</p>
+        </div>
+      </template>
+      <form class="px-4 py-6 md:p-8 w-full text-base rounded-lg bg-bg shadow-lg border border-black-300" @submit.prevent="submitJumpTo">
+        <ui-toggle-btns v-model="jumpUnit" :items="jumpUnitItems" class="mb-4" />
+        <div class="flex items-center">
+          <ui-text-input ref="jumpInput" v-model="jumpValue" type="number" :min="jumpUnit === 'percent' ? 0 : 1" :step="jumpUnit === 'percent' ? 0.1 : 1" :placeholder="jumpPlaceholder" class="h-10 grow" />
+          <ui-btn type="submit" :disabled="jumping" class="ml-2 h-10">{{ $strings.ButtonGo }}</ui-btn>
+        </div>
+        <p v-if="jumpCurrentText" class="text-sm text-gray-300 mt-2">{{ jumpCurrentText }}</p>
+        <p v-if="jumpError" class="text-sm text-error mt-2">{{ jumpError }}</p>
+      </form>
+    </modals-modal>
 
     <!-- ereader settings modal -->
     <modals-modal v-model="showSettings" name="ereader-settings-modal" :width="500" :height="'unset'" :processing="false">
@@ -136,6 +157,13 @@ export default {
       searchQuery: '',
       tocOpen: false,
       showSettings: false,
+      showJumpTo: false,
+      jumpUnit: 'percent',
+      jumpValue: '',
+      jumping: false,
+      jumpError: null,
+      currentPercent: null,
+      currentKindleLocation: null,
       ereaderSettings: {
         theme: 'dark',
         font: 'serif',
@@ -166,6 +194,25 @@ export default {
     ereaderTheme() {
       if (this.isEpub) return this.ereaderSettings.theme
       return 'dark'
+    },
+    jumpUnitItems() {
+      return [
+        { text: this.$strings.LabelPercentage, value: 'percent' },
+        { text: this.$strings.LabelKindleLocationUnit, value: 'kindle' }
+      ]
+    },
+    jumpPlaceholder() {
+      if (this.jumpUnit === 'percent') return '0 – 100'
+      if (this.currentKindleLocation) return `1 – ${this.currentKindleLocation.total}`
+      return '1'
+    },
+    jumpCurrentText() {
+      if (this.jumpUnit === 'percent') {
+        if (this.currentPercent == null) return null
+        return this.$getString('LabelJumpCurrentPercent', [this.currentPercent])
+      }
+      if (!this.currentKindleLocation) return null
+      return this.$getString('LabelKindleLocation', [this.$formatNumber(this.currentKindleLocation.location), this.$formatNumber(this.currentKindleLocation.total)])
     },
     spreadItems() {
       return [
@@ -306,6 +353,49 @@ export default {
     openSettings() {
       this.showSettings = true
     },
+    openJumpTo() {
+      this.jumpError = null
+      this.jumpValue = ''
+      this.showJumpTo = true
+      this.loadCurrentPosition()
+      this.$nextTick(() => this.$refs.jumpInput?.focus?.())
+    },
+    /** Where the open page is, in both units, to show beside the input */
+    async loadCurrentPosition() {
+      const start = this.$refs.readerComponent?.rendition?.location?.start
+      this.currentPercent = start?.percentage != null ? Math.round(start.percentage * 1000) / 10 : null
+      this.currentKindleLocation = null
+      if (!start?.cfi) return
+      const params = { cfi: start.cfi }
+      if (this.ebookFileId) params.fileId = this.ebookFileId
+      const estimate = await this.$axios.$get(`/api/items/${this.selectedLibraryItem.id}/kindle-location`, { params }).catch((error) => {
+        console.error('Failed to estimate Kindle location', error)
+        return null
+      })
+      this.currentKindleLocation = estimate?.location ? estimate : null
+    },
+    async submitJumpTo() {
+      const value = Number(this.jumpValue)
+      if (this.jumpValue === '' || !Number.isFinite(value)) {
+        this.jumpError = this.$strings.MessageJumpToInvalid
+        return
+      }
+      this.jumping = true
+      this.jumpError = null
+      try {
+        if (this.jumpUnit === 'percent') {
+          await this.$refs.readerComponent.goToPercentage(value)
+        } else {
+          await this.$refs.readerComponent.goToKindleLocation(Math.round(value))
+        }
+        this.showJumpTo = false
+      } catch (error) {
+        console.error('Failed to jump', error)
+        this.jumpError = error.response?.data || this.$strings.MessageJumpToFailed
+      } finally {
+        this.jumping = false
+      }
+    },
     hotkey(action) {
       if (!this.$refs.readerComponent) return
 
@@ -411,6 +501,7 @@ export default {
       this.unregisterListeners()
       this.isSearching = false
       this.searchQuery = ''
+      this.showJumpTo = false
       this.show = false
     }
   },

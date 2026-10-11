@@ -1055,8 +1055,17 @@ class LibraryItem extends Model {
       mediaType: this.mediaType,
       media: this.media.toOldJSONMinified(),
       numFiles: this.libraryFiles.length,
-      size: this.size
+      size: this.size,
+      readAlong: this.getReadAlongCardInfo()
     }
+  }
+
+  /** Read-along link shown on book cards, null when the item is not linked */
+  getReadAlongCardInfo() {
+    if (this.mediaType !== 'book') return null
+    // Required here: the manager loads Database, which loads this model
+    const ReadAlongManager = require('../managers/ReadAlongManager')
+    return ReadAlongManager.getCardInfo(this.id)
   }
 
   /**

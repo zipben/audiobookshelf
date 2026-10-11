@@ -22,6 +22,7 @@ const CoverManager = require('../managers/CoverManager')
 const ShareManager = require('../managers/ShareManager')
 
 const { moveLibraryItemToFolder } = require('../utils/moveLibraryItem')
+const { estimateKindleLocation, cfiForKindleLocation } = require('../utils/kindleLocation')
 
 /**
  * @typedef RequestUserObject
@@ -1254,6 +1255,70 @@ class LibraryItemController {
     } catch (error) {
       Logger.error(`[LibraryItemController] Failed to download ebook file "${ebookFilePath}"`, error)
       LibraryItemController.handleDownloadError(error, res)
+    }
+  }
+
+  /**
+   * EPUB file a Kindle location request is about: fileId query picks a supplementary ebook
+   *
+   * @param {LibraryItemControllerRequest} req
+   */
+  static getKindleEbookFile(req) {
+    const ebookFile = req.query.fileId ? req.libraryItem.getLibraryFileWithIno(req.query.fileId) : req.libraryItem.media.ebookFile
+    const format = ebookFile?.ebookFormat || ebookFile?.metadata?.ext?.toLowerCase().slice(1)
+    return format === 'epub' ? ebookFile : null
+  }
+
+  /**
+   * GET api/items/:id/kindle-location?cfi=&fileId=
+   * Estimated Kindle location of a CFI in the item's EPUB, the current user's saved place without one
+   *
+   * @param {LibraryItemControllerRequest} req
+   * @param {Response} res
+   */
+  async getKindleLocation(req, res) {
+    const ebookFile = LibraryItemController.getKindleEbookFile(req)
+    if (!ebookFile) return res.status(400).send('Only EPUB ebooks have a Kindle location')
+    let cfi = req.query.cfi
+    let fallbackProgress
+    if (!cfi) {
+      const progress = req.user.getMediaProgress(req.libraryItem.media.id)
+      if (!progress?.ebookLocation) return res.json({ location: null, total: null })
+      cfi = progress.ebookLocation
+      fallbackProgress = progress.ebookProgress
+    }
+
+    try {
+      const estimate = await estimateKindleLocation(ebookFile.metadata.path, cfi, fallbackProgress)
+      res.json(estimate || { location: null, total: null })
+    } catch (error) {
+      Logger.error(`[LibraryItemController] Failed to estimate Kindle location for "${req.libraryItem.media.title}"`, error)
+      res.status(500).send('Failed to read the ebook')
+    }
+  }
+
+  /**
+   * GET api/items/:id/kindle-location/cfi?location=1234&fileId=
+   * Reader CFI for an estimated Kindle location, for jumping to it in the EPUB reader.
+   * fileId picks a supplementary ebook; the primary ebook is used without it.
+   *
+   * @param {LibraryItemControllerRequest} req
+   * @param {Response} res
+   */
+  async getKindleLocationCfi(req, res) {
+    const location = Number(req.query.location)
+    if (!Number.isInteger(location) || location < 1) return res.status(400).send('Invalid location')
+
+    const ebookFile = LibraryItemController.getKindleEbookFile(req)
+    if (!ebookFile) return res.status(400).send('Only EPUB ebooks have a Kindle location')
+
+    try {
+      const result = await cfiForKindleLocation(ebookFile.metadata.path, location)
+      if (!result) return res.status(404).send('Ebook has no text')
+      res.json(result)
+    } catch (error) {
+      Logger.error(`[LibraryItemController] Failed to find Kindle location ${location} in "${req.libraryItem.media.title}"`, error)
+      res.status(500).send('Failed to read the ebook')
     }
   }
 

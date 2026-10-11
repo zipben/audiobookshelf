@@ -1,0 +1,21 @@
+{
+  "name": "bookfire-aligner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sidecar that aligns an audiobook with its EPUB for Bookfire read-along sync",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "@storyteller-platform/align": "0.2.4",
+    "@storyteller-platform/epub": "0.8.2",
+    "epubjs": "0.3.93",
+    "fflate": "0.8.2",
+    "jsdom": "26.1.0"
+  }
+}

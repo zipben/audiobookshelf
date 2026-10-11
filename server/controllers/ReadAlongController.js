@@ -1,0 +1,197 @@
+const { Request, Response, NextFunction } = require('express')
+const { Op } = require('sequelize')
+const Logger = require('../Logger')
+const Database = require('../Database')
+const ReadAlongManager = require('../managers/ReadAlongManager')
+
+/**
+ * @typedef RequestUserObject
+ * @property {import('../models/User')} user
+ *
+ * @typedef {Request & RequestUserObject} RequestWithUser
+ */
+
+const MAX_SUGGESTIONS = 10
+
+/**
+ * @param {import('../models/LibraryItem')} li with media
+ */
+function formatOf(li) {
+  const book = li.media
+  const hasAudio = !!book?.audioFiles?.some((af) => !af.exclude)
+  const hasEpub = book?.ebookFile?.ebookFormat === 'epub'
+  return { hasAudio, hasEpub }
+}
+
+/**
+ * @param {import('../models/LibraryItem')} li with media
+ */
+function summarize(li) {
+  return {
+    id: li.id,
+    libraryId: li.libraryId,
+    title: li.media?.title || li.title,
+    authorName: li.authorNamesFirstLast,
+    ...formatOf(li)
+  }
+}
+
+class ReadAlongController {
+  constructor() {}
+
+  /**
+   * GET: /api/items/:id/readalong
+   * Link status for the book page
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getStatus(req, res) {
+    const link = ReadAlongManager.getLinkForItem(req.params.id)
+    if (link) await ReadAlongManager.checkStale(link)
+
+    let partner = null
+    if (link) {
+      const partnerId = link.audioLibraryItemId === req.params.id ? link.ebookLibraryItemId : link.audioLibraryItemId
+      const partnerItem = partnerId === req.params.id ? req.libraryItem : await Database.libraryItemModel.getExpandedById(partnerId)
+      // Hidden when the partner is in a library this user cannot open
+      if (partnerItem && req.user.checkCanAccessLibraryItem(partnerItem)) partner = summarize(partnerItem)
+    }
+    const mediaProgress = req.user.getMediaProgress(req.libraryItem.media.id)
+
+    res.json({
+      link: link?.toJSON() || null,
+      partner,
+      canUndo: !!mediaProgress?.extraData?.readAlongPrev,
+      ...formatOf(req.libraryItem)
+    })
+  }
+
+  /**
+   * GET: /api/items/:id/readalong/suggestions?q=
+   * Books in the other format that could be linked to this one
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getSuggestions(req, res) {
+    const { hasAudio } = formatOf(req.libraryItem)
+    const query = String(req.query.q || req.libraryItem.media.title || '').trim()
+    if (!query) return res.json({ results: [] })
+
+    const like = { [Op.like]: `%${query}%` }
+    const candidates = await Database.libraryItemModel.findAll({
+      where: {
+        id: { [Op.ne]: req.libraryItem.id },
+        mediaType: 'book',
+        isMissing: false,
+        [Op.or]: [{ title: like }, { authorNamesFirstLast: like }]
+      },
+      include: { model: Database.bookModel, attributes: ['id', 'title', 'audioFiles', 'ebookFile'] },
+      limit: 100
+    })
+
+    const lowerTitle = req.libraryItem.media.title?.toLowerCase()
+    const results = candidates
+      .filter((li) => {
+        const format = formatOf(li)
+        // An audiobook needs an EPUB partner and vice versa
+        return (hasAudio ? format.hasEpub : format.hasAudio) && !ReadAlongManager.getLinkForItem(li.id)
+      })
+      .map(summarize)
+      .sort((a, b) => Number(b.title?.toLowerCase() === lowerTitle) - Number(a.title?.toLowerCase() === lowerTitle))
+      .slice(0, MAX_SUGGESTIONS)
+
+    res.json({ results })
+  }
+
+  /**
+   * POST: /api/items/:id/readalong
+   * Link this book with another one ({ targetItemId }), or with itself when it has both audio and an EPUB
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async link(req, res) {
+    const targetItemId = req.body?.targetItemId
+    if (typeof targetItemId !== 'string') return res.status(400).send('targetItemId is required')
+
+    let audioId = req.libraryItem.id
+    let ebookId = targetItemId
+    if (targetItemId !== req.libraryItem.id && !formatOf(req.libraryItem).hasAudio) {
+      audioId = targetItemId
+      ebookId = req.libraryItem.id
+    }
+    const result = await ReadAlongManager.link(audioId, ebookId, req.user)
+    if (result.error) return res.status(result.statusCode || 500).send(result.error)
+    res.json({ link: result.link.toJSON() })
+  }
+
+  /**
+   * DELETE: /api/items/:id/readalong
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async unlink(req, res) {
+    const link = ReadAlongManager.getLinkForItem(req.params.id)
+    if (!link) return res.sendStatus(404)
+    await ReadAlongManager.unlink(link)
+    Logger.info(`[ReadAlongController] "${req.user.username}" removed read-along link ${link.id}`)
+    res.sendStatus(200)
+  }
+
+  /**
+   * POST: /api/items/:id/readalong/realign
+   * Align again, e.g. after the files changed
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async realign(req, res) {
+    const link = ReadAlongManager.getLinkForItem(req.params.id)
+    if (!link) return res.sendStatus(404)
+    if (['queued', 'aligning'].includes(link.status)) return res.status(409).send('Already aligning')
+    await link.update({ status: 'queued', progress: 0, error: null })
+    await ReadAlongManager.submit(link, null, null, true)
+    res.json({ link: link.toJSON() })
+  }
+
+  /**
+   * POST: /api/items/:id/readalong/undo
+   * Put this book back where it was before the last read-along jump
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async undo(req, res) {
+    const mediaProgress = await ReadAlongManager.undoLastSync(req.user, req.params.id)
+    if (!mediaProgress) return res.status(404).send('Nothing to undo')
+    res.json({ mediaProgress: mediaProgress.getOldMediaProgress() })
+  }
+
+  /**
+   * Loads req.libraryItem; changes to links are admin only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   * @param {NextFunction} next
+   */
+  async middleware(req, res, next) {
+    const libraryItem = await Database.libraryItemModel.getExpandedById(req.params.id)
+    if (!libraryItem?.media) return res.sendStatus(404)
+    if (!req.user.checkCanAccessLibraryItem(libraryItem)) return res.sendStatus(403)
+    if (libraryItem.mediaType !== 'book') return res.status(400).send('Only books can be linked')
+
+    // Everyone with access sees a link's status and can undo their own sync; linking (and the
+    // search for a partner, which looks across all libraries) is for admins
+    const userAction = (req.method === 'GET' && !req.path.endsWith('/suggestions')) || req.path.endsWith('/undo')
+    if (!userAction && !req.user.isAdminOrUp) {
+      Logger.warn(`[ReadAlongController] Non-admin user "${req.user.username}" attempted to change a read-along link`)
+      return res.sendStatus(403)
+    }
+    req.libraryItem = libraryItem
+    next()
+  }
+}
+module.exports = new ReadAlongController()

@@ -27,6 +27,14 @@
         <nuxt-link :to="`/library/${libraryId}/bookshelf?filter=publishers.${$encode(publisher)}`" class="hover:underline">{{ publisher }}</nuxt-link>
       </div>
     </div>
+    <div v-if="readAlongPartner" role="paragraph" class="flex py-0.5">
+      <div class="w-34 min-w-34 sm:w-34 sm:min-w-34 break-words">
+        <span class="text-white/60 uppercase text-sm">{{ readAlongPartnerLabel }}</span>
+      </div>
+      <div class="max-w-[calc(100vw-10rem)] overflow-hidden text-ellipsis">
+        <nuxt-link :to="`/item/${readAlongPartner.id}`" class="hover:underline">{{ readAlongPartner.title }}</nuxt-link>
+      </div>
+    </div>
     <div v-if="podcastType" role="paragraph" class="flex py-0.5">
       <div class="w-34 min-w-34 sm:w-34 sm:min-w-34 break-words">
         <span class="text-white/60 uppercase text-sm">{{ $strings.LabelPodcastType }}</span>
@@ -93,11 +101,18 @@ export default {
     }
   },
   data() {
-    return {}
+    return {
+      readAlongPartner: null
+    }
   },
   computed: {
     libraryId() {
       return this.libraryItem.libraryId
+    },
+    readAlongPartnerLabel() {
+      const partner = this.readAlongPartner
+      const partnerIsEbook = partner.hasEpub && !partner.hasAudio ? true : partner.hasAudio && !partner.hasEpub ? false : !!this.media.audioFiles?.length
+      return partnerIsEbook ? this.$strings.LabelEbook : this.$strings.LabelAudiobook
     },
     isPodcast() {
       return this.libraryItem.mediaType === 'podcast'
@@ -162,7 +177,33 @@ export default {
       return this.mediaMetadata.type
     }
   },
-  methods: {},
-  mounted() {}
+  methods: {
+    async loadReadAlongPartner() {
+      if (this.isPodcast) return
+      const status = await this.$axios.$get(`/api/items/${this.libraryItem.id}/readalong`).catch((error) => {
+        console.error('Failed to load read-along partner', error)
+        return null
+      })
+      // A book linked with its own audio has no other page to point to
+      const partner = status?.partner
+      this.readAlongPartner = partner && partner.id !== this.libraryItem.id ? partner : null
+    },
+    readAlongUpdated(data) {
+      if (data.audioLibraryItemId !== this.libraryItem.id && data.ebookLibraryItemId !== this.libraryItem.id) return
+      this.loadReadAlongPartner()
+    }
+  },
+  watch: {
+    'libraryItem.id'() {
+      this.loadReadAlongPartner()
+    }
+  },
+  mounted() {
+    this.loadReadAlongPartner()
+    this.$root.socket.on('readalong_updated', this.readAlongUpdated)
+  },
+  beforeDestroy() {
+    this.$root.socket.off('readalong_updated', this.readAlongUpdated)
+  }
 }
 </script>

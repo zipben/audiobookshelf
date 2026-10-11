@@ -41,6 +41,7 @@ const WishlistController = require('../controllers/WishlistController')
 const ToReadController = require('../controllers/ToReadController')
 const DuplicatesController = require('../controllers/DuplicatesController')
 const NerdTinderController = require('../controllers/NerdTinderController')
+const ReadAlongController = require('../controllers/ReadAlongController')
 
 class ApiRouter {
   constructor(Server) {
@@ -132,6 +133,8 @@ class ApiRouter {
     this.router.get('/items/:id/file/:fileid', LibraryItemController.middleware.bind(this), LibraryItemController.getLibraryFile.bind(this))
     this.router.delete('/items/:id/file/:fileid', LibraryItemController.middleware.bind(this), LibraryItemController.deleteLibraryFile.bind(this))
     this.router.get('/items/:id/file/:fileid/download', LibraryItemController.middleware.bind(this), LibraryItemController.downloadLibraryFile.bind(this))
+    this.router.get('/items/:id/kindle-location', LibraryItemController.middleware.bind(this), LibraryItemController.getKindleLocation.bind(this))
+    this.router.get('/items/:id/kindle-location/cfi', LibraryItemController.middleware.bind(this), LibraryItemController.getKindleLocationCfi.bind(this))
     this.router.get('/items/:id/ebook/:fileid?', LibraryItemController.middleware.bind(this), LibraryItemController.getEBookFile.bind(this))
     this.router.patch('/items/:id/ebook/:fileid/status', LibraryItemController.middleware.bind(this), LibraryItemController.updateEbookFileStatus.bind(this))
     this.router.post('/items/:id/ebook/:fileid/promote', LibraryItemController.middleware.bind(this), LibraryItemController.promoteEbookFile.bind(this))
@@ -141,6 +144,16 @@ class ApiRouter {
     this.router.post('/items/:id/comments', LibraryItemController.middleware.bind(this), LibraryItemController.addComment.bind(this))
     this.router.patch('/items/:id/comments/:commentId', LibraryItemController.middleware.bind(this), LibraryItemController.updateComment.bind(this))
     this.router.delete('/items/:id/comments/:commentId', LibraryItemController.middleware.bind(this), LibraryItemController.deleteComment.bind(this))
+
+    //
+    // Read-along (audiobook <-> ebook position sync) Routes
+    //
+    this.router.get('/items/:id/readalong', ReadAlongController.middleware.bind(this), ReadAlongController.getStatus.bind(this))
+    this.router.get('/items/:id/readalong/suggestions', ReadAlongController.middleware.bind(this), ReadAlongController.getSuggestions.bind(this))
+    this.router.post('/items/:id/readalong', ReadAlongController.middleware.bind(this), ReadAlongController.link.bind(this))
+    this.router.delete('/items/:id/readalong', ReadAlongController.middleware.bind(this), ReadAlongController.unlink.bind(this))
+    this.router.post('/items/:id/readalong/realign', ReadAlongController.middleware.bind(this), ReadAlongController.realign.bind(this))
+    this.router.post('/items/:id/readalong/undo', ReadAlongController.middleware.bind(this), ReadAlongController.undo.bind(this))
 
     //
     // User Routes

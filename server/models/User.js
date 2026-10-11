@@ -729,9 +729,10 @@ class User extends Model {
    * TODO: Uses old model and should account for the different between ebook/audiobook progress
    *
    * @param {ProgressUpdatePayload} progressPayload
+   * @param {{ readAlongSync?: boolean }} [options] readAlongSync: this update is itself a read-along mirror, don't mirror it back
    * @returns {Promise<{ mediaProgress: import('./MediaProgress'), error: [string], statusCode: [number] }>}
    */
-  async createUpdateMediaProgressFromPayload(progressPayload) {
+  async createUpdateMediaProgressFromPayload(progressPayload, options = {}) {
     /** @type {import('./MediaProgress')|null} */
     let mediaProgress = null
     let mediaItemId = null
@@ -829,6 +830,16 @@ class User extends Model {
       this.mediaProgresses.push(mediaProgress)
     }
     userCache.maybeInvalidate(this)
+
+    if (!options.readAlongSync && !progressPayload.episodeId) {
+      // Required here, not at the top: the manager requires Database, which requires this model
+      const ReadAlongManager = require('../managers/ReadAlongManager')
+      if (ReadAlongManager.getLinkForItem(progressPayload.libraryItemId)) {
+        // Not awaited: syncing the linked book must not slow down the player or reader
+        ReadAlongManager.onProgressUpdated(this, progressPayload.libraryItemId, { ...progressPayload })
+      }
+    }
+
     return {
       mediaProgress
     }

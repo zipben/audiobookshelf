@@ -93,6 +93,11 @@
           <span class="material-symbols" aria-hidden="true" :style="{ fontSize: 1.5 + 'em' }">public</span>
         </div>
 
+        <!-- read-along link icon: the format this item is synced with -->
+        <div cy-id="readAlong" v-if="readAlongIcon && !isSelectionMode && !isHovering" class="absolute rounded-full bg-black/80 box-shadow-md z-10 flex items-center justify-center" :class="readAlongIconClass" :style="{ bottom: 0.5 + 'em', right: 0.375 + 'em', width: 1.6 + 'em', height: 1.6 + 'em' }" :title="readAlongLabel" role="img" :aria-label="readAlongLabel">
+          <span class="material-symbols" aria-hidden="true" :style="{ fontSize: 1.1 + 'em' }">{{ readAlongIcon }}</span>
+        </div>
+
         <!-- Series sequence -->
         <div cy-id="seriesSequence" v-if="seriesSequence && !isHovering && !isSelectionMode" class="absolute rounded-lg bg-black/90 box-shadow-md z-10" :style="{ top: 0.375 + 'em', right: 0.375 + 'em', padding: `${0.1}em ${0.25}em` }">
           <p :style="{ fontSize: 0.8 + 'em' }">#{{ seriesSequence }}</p>
@@ -670,6 +675,29 @@ export default {
     },
     mediaItemShare() {
       return this._libraryItem.mediaItemShare || null
+    },
+    readAlong() {
+      if (this.booksInSeries) return null
+      return this._libraryItem.readAlong || null
+    },
+    readAlongIcon() {
+      if (!this.readAlong) return null
+      if (this.readAlong.partner === 'audiobook') return 'headphones'
+      if (this.readAlong.partner === 'ebook') return 'auto_stories'
+      return 'sync'
+    },
+    readAlongIconClass() {
+      const status = this.readAlong?.status
+      if (status === 'failed' || status === 'stale') return 'text-warning'
+      if (status === 'ready') return 'text-white'
+      return 'text-white/50'
+    },
+    readAlongLabel() {
+      if (!this.readAlong) return null
+      const partner = this.readAlong.partner
+      if (partner === 'audiobook') return this.$strings.LabelReadAlongCardAudiobook
+      if (partner === 'ebook') return this.$strings.LabelReadAlongCardEbook
+      return this.$strings.LabelReadAlongCardSelf
     },
     showSubtitles() {
       return !this.isPodcast && this.store.getters['user/getUserSetting']('showSubtitles')

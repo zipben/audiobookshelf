@@ -15,7 +15,7 @@
 </template>
 
 <script>
-import ePub from 'epubjs'
+import ePub, { EpubCFI } from 'epubjs'
 
 /**
  * @typedef {object} EpubReader
@@ -41,6 +41,8 @@ export default {
       /** @type {ePub.Rendition} */
       rendition: null,
       chapters: [],
+      /** @type {Promise} resolves once book.locations can convert percentages */
+      locationsReady: null,
       ereaderSettings: {
         theme: 'dark',
         font: 'serif',
@@ -156,6 +158,39 @@ export default {
     goToChapter(href) {
       if (!this.rendition?.manager) return
       return this.rendition?.display(href)
+    },
+    /**
+     * Shows the page containing a CFI. epub.js sometimes opens the page after it, so step back until it is on screen.
+     *
+     * @param {string} cfi
+     */
+    async displayCfi(cfi) {
+      await this.rendition.display(cfi)
+      const epubcfi = new EpubCFI()
+      for (let i = 0; i < 3; i++) {
+        const start = this.rendition.currentLocation()?.start?.cfi
+        if (!start || epubcfi.compare(cfi, start) >= 0) break
+        await this.rendition.prev()
+      }
+    },
+    /** @param {number} percent 0-100 of the book, as the reader measures progress */
+    async goToPercentage(percent) {
+      if (!this.rendition?.manager || !this.locationsReady) return
+      await this.locationsReady
+      const cfi = this.book.locations.cfiFromPercentage(Math.min(Math.max(percent, 0), 100) / 100)
+      if (cfi) await this.displayCfi(cfi)
+    },
+    /**
+     * @param {number} location estimated Kindle location
+     * @returns {Promise<{ location: number, total: number }>} the location jumped to, clamped to the book
+     */
+    async goToKindleLocation(location) {
+      if (!this.rendition?.manager) return
+      const params = { location }
+      if (this.fileId) params.fileId = this.fileId
+      const result = await this.$axios.$get(`/api/items/${this.libraryItemId}/kindle-location/cfi`, { params })
+      await this.displayCfi(result.cfi)
+      return result
     },
     /** @returns {object} Returns the chapter that the `position` in the book is in */
     findChapterFromPosition(chapters, position) {
@@ -371,8 +406,9 @@ export default {
           const savedLocations = this.loadLocations()
           if (savedLocations) {
             reader.book.locations.load(savedLocations)
+            this.locationsReady = Promise.resolve()
           } else {
-            reader.book.locations.generate().then(() => {
+            this.locationsReady = reader.book.locations.generate().then(() => {
               this.checkSaveLocations(reader.book.locations.save())
             })
           }

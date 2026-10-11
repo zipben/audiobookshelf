@@ -39,6 +39,7 @@ const CronManager = require('./managers/CronManager')
 const ApiCacheManager = require('./managers/ApiCacheManager')
 const BinaryManager = require('./managers/BinaryManager')
 const ShareManager = require('./managers/ShareManager')
+const ReadAlongManager = require('./managers/ReadAlongManager')
 const LibraryScanner = require('./scanner/LibraryScanner')
 
 //Import the main Passport and Express-Session library
@@ -167,6 +168,7 @@ class Server {
     await CacheManager.ensureCachePaths()
 
     await ShareManager.init()
+    await ReadAlongManager.init()
     await this.backupManager.init()
     await RssFeedManager.init()
 

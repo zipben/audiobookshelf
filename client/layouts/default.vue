@@ -305,7 +305,12 @@ export default {
     userMediaProgressUpdate(payload) {
       this.$store.commit('user/updateMediaProgress', payload)
 
-      if (payload.data) {
+      if (payload.data && payload.readAlongSync) {
+        // Moved by read-along sync (reading the linked ebook): a paused player follows, a playing one is left alone
+        if (this.$store.getters['getIsMediaStreaming'](payload.data.libraryItemId, payload.data.episodeId) && !this.$store.state.streamIsPlaying) {
+          this.$eventBus.$emit('playback-time-update', payload.data.currentTime)
+        }
+      } else if (payload.data) {
         if (this.$store.getters['getIsMediaStreaming'](payload.data.libraryItemId, payload.data.episodeId) && this.$store.state.playbackSessionId !== payload.sessionId) {
           this.multiSessionOtherSessionId = payload.sessionId
           this.multiSessionCurrentSessionId = this.$store.state.playbackSessionId

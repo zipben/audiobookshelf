@@ -72,6 +72,7 @@
             <p v-if="progressPercent < 1" class="leading-6">{{ $strings.LabelYourProgress }}: {{ Math.round(progressPercent * 100) }}%</p>
             <p v-else class="text-xs">{{ $strings.LabelFinished }} {{ $formatDate(userProgressFinishedAt, dateFormat) }}</p>
             <p v-if="progressPercent < 1 && !useEBookProgress" class="text-gray-200 text-xs">{{ $getString('LabelTimeRemaining', [$elapsedPretty(userTimeRemaining)]) }}</p>
+            <p v-if="progressPercent < 1 && kindleLocation" class="text-gray-200 text-xs">{{ $getString('LabelKindleLocation', [$formatNumber(kindleLocation.location), $formatNumber(kindleLocation.total)]) }}</p>
             <p class="text-gray-400 text-xs pt-1">{{ $strings.LabelStarted }} {{ $formatDate(userProgressStartedAt, dateFormat) }}</p>
 
             <div v-if="!resettingProgress" class="absolute -top-1.5 -right-1.5 p-1 w-5 h-5 rounded-full bg-bg hover:bg-error border border-primary flex items-center justify-center cursor-pointer" @click.stop="clearProgressClick">
@@ -135,6 +136,8 @@
           <tables-podcast-lazy-episodes-table ref="episodesTable" v-if="isPodcast" :library-item="libraryItem" />
 
           <tables-ebook-files-table v-if="ebookFiles.length" :library-item="libraryItem" class="mt-6" />
+
+          <widgets-read-along-panel v-if="!isPodcast" :library-item="libraryItem" class="mt-6" />
 
           <tables-library-files-table v-if="libraryFiles.length" :library-item="libraryItem" class="mt-6" />
         </div>
@@ -287,6 +290,7 @@ export default {
   data() {
     return {
       resettingProgress: false,
+      kindleLocation: null,
       isProcessingReadUpdate: false,
       fetchingRSSFeed: false,
       showPodcastEpisodeFeed: false,
@@ -425,6 +429,10 @@ export default {
     },
     ebookFile() {
       return this.media.ebookFile
+    },
+    userEbookLocation() {
+      if (this.ebookFile?.ebookFormat !== 'epub') return null
+      return this.userMediaProgress?.ebookLocation || null
     },
     description() {
       return this.mediaMetadata.description || ''
@@ -591,6 +599,17 @@ export default {
     }
   },
   methods: {
+    async loadKindleLocation() {
+      if (!this.userEbookLocation) {
+        this.kindleLocation = null
+        return
+      }
+      const estimate = await this.$axios.$get(`/api/items/${this.libraryItemId}/kindle-location`).catch((error) => {
+        console.error('Failed to estimate Kindle location', error)
+        return null
+      })
+      this.kindleLocation = estimate?.location ? estimate : null
+    },
     selectBookmark(bookmark) {
       if (!bookmark) return
       if (this.isStreaming) {
@@ -1029,6 +1048,12 @@ export default {
         console.error('Error loading comments:', error)
         this.$toast.error(this.$strings.ErrorLoadingComments)
       }
+    }
+  },
+  watch: {
+    userEbookLocation: {
+      handler: 'loadKindleLocation',
+      immediate: true
     }
   },
   async mounted() {
