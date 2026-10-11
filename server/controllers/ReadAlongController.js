@@ -3,6 +3,7 @@ const { Op } = require('sequelize')
 const Logger = require('../Logger')
 const Database = require('../Database')
 const ReadAlongManager = require('../managers/ReadAlongManager')
+const { findReadAlongMatches } = require('../utils/readAlongMatcher')
 
 /**
  * @typedef RequestUserObject
@@ -152,6 +153,7 @@ class ReadAlongController {
     const link = ReadAlongManager.getLinkForItem(req.params.id)
     if (!link) return res.sendStatus(404)
     if (['queued', 'aligning'].includes(link.status)) return res.status(409).send('Already aligning')
+    if (ReadAlongManager.isQueueFull()) return res.status(429).send(`The read-along queue is full (${ReadAlongManager.queueLimit} books). Try again when one finishes.`)
     await link.update({ status: 'queued', progress: 0, error: null })
     await ReadAlongManager.submit(link, null, null, true)
     res.json({ link: link.toJSON() })
@@ -168,6 +170,105 @@ class ReadAlongController {
     const mediaProgress = await ReadAlongManager.undoLastSync(req.user, req.params.id)
     if (!mediaProgress) return res.status(404).send('Nothing to undo')
     res.json({ mediaProgress: mediaProgress.getOldMediaProgress() })
+  }
+
+  /**
+   * GET: /api/readalong/matches
+   * Unlinked audiobooks that have a likely EPUB match, for the admin matching page
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getMatches(req, res) {
+    const rows = await Database.libraryItemModel.findAll({
+      where: { mediaType: 'book', isMissing: false, isInvalid: false },
+      attributes: ['id', 'libraryId', 'mediaType', 'title', 'authorNamesFirstLast'],
+      include: {
+        model: Database.bookModel,
+        attributes: [
+          [Database.sequelize.literal('json_array_length(`book`.`audioFiles`)'), 'numAudioFiles'],
+          [Database.sequelize.literal("json_extract(`book`.`ebookFile`, '$.ebookFormat')"), 'ebookFormat']
+        ]
+      }
+    })
+    const byId = new Map()
+    const items = rows.map((li) => {
+      const item = {
+        id: li.id,
+        libraryId: li.libraryId,
+        title: li.title,
+        authorNames: li.authorNamesFirstLast || '',
+        hasAudio: li.media?.get('numAudioFiles') > 0,
+        hasEpub: li.media?.get('ebookFormat') === 'epub'
+      }
+      byId.set(li.id, item)
+      return item
+    })
+
+    const summary = (id) => {
+      const { title, authorNames, libraryId } = byId.get(id)
+      return { id, libraryId, title, authorName: authorNames }
+    }
+    const results = findReadAlongMatches(items, (id) => !!ReadAlongManager.getLinkForItem(id)).map((candidate) => ({
+      ...summary(candidate.id),
+      matches: candidate.matches.map((m) => ({ ...summary(m.id), score: m.score, sameItem: m.id === candidate.id }))
+    }))
+    res.json({ results, ...(await ReadAlongController.queueJSON()) })
+  }
+
+  /**
+   * GET: /api/readalong/queue
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getQueue(req, res) {
+    res.json(await ReadAlongController.queueJSON())
+  }
+
+  static async queueJSON() {
+    const queue = ReadAlongManager.getQueue()
+    const ids = [...new Set(queue.map((l) => l.audioLibraryItemId))]
+    const items = ids.length ? await Database.libraryItemModel.findAll({ where: { id: ids }, attributes: ['id', 'title', 'authorNamesFirstLast'] }) : []
+    const byId = new Map(items.map((li) => [li.id, li]))
+    return {
+      queueLimit: ReadAlongManager.queueLimit,
+      queue: queue.map((link) => ({
+        ...link.toJSON(),
+        title: byId.get(link.audioLibraryItemId)?.title || '',
+        authorName: byId.get(link.audioLibraryItemId)?.authorNamesFirstLast || ''
+      }))
+    }
+  }
+
+  /**
+   * POST: /api/readalong/link
+   * Link from the matching page ({ audioLibraryItemId, ebookLibraryItemId })
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async linkPair(req, res) {
+    const { audioLibraryItemId, ebookLibraryItemId } = req.body || {}
+    if (typeof audioLibraryItemId !== 'string' || typeof ebookLibraryItemId !== 'string') return res.status(400).send('audioLibraryItemId and ebookLibraryItemId are required')
+    const result = await ReadAlongManager.link(audioLibraryItemId, ebookLibraryItemId, req.user)
+    if (result.error) return res.status(result.statusCode || 500).send(result.error)
+    res.json({ link: result.link.toJSON(), ...(await ReadAlongController.queueJSON()) })
+  }
+
+  /**
+   * Admin only, for the routes that are not about one item
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   * @param {NextFunction} next
+   */
+  adminMiddleware(req, res, next) {
+    if (!req.user.isAdminOrUp) {
+      Logger.warn(`[ReadAlongController] Non-admin user "${req.user.username}" attempted to open read-along matching`)
+      return res.sendStatus(403)
+    }
+    next()
   }
 
   /**

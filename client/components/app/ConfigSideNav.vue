@@ -81,6 +81,11 @@ export default {
           path: '/config/nerd-tinder'
         },
         {
+          id: 'config-read-along',
+          title: this.$strings.HeaderReadAlongMatching,
+          path: '/config/read-along'
+        },
+        {
           id: 'config-users',
           title: this.$strings.HeaderUsers,
           path: '/config/users'

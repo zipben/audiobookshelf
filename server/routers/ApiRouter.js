@@ -154,6 +154,9 @@ class ApiRouter {
     this.router.delete('/items/:id/readalong', ReadAlongController.middleware.bind(this), ReadAlongController.unlink.bind(this))
     this.router.post('/items/:id/readalong/realign', ReadAlongController.middleware.bind(this), ReadAlongController.realign.bind(this))
     this.router.post('/items/:id/readalong/undo', ReadAlongController.middleware.bind(this), ReadAlongController.undo.bind(this))
+    this.router.get('/readalong/matches', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.getMatches.bind(this))
+    this.router.get('/readalong/queue', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.getQueue.bind(this))
+    this.router.post('/readalong/link', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.linkPair.bind(this))
 
     //
     // User Routes

@@ -234,4 +234,49 @@ describe('ReadAlongManager', () => {
       expect(manager.getCardInfo('both')).to.deep.equal({ partner: 'self', status: 'aligning' })
     })
   })
+
+  describe('queue limit', () => {
+    const Database = require('../../../server/Database')
+    const item = (id, audio) => ({
+      id,
+      mediaType: 'book',
+      media: {
+        title: id,
+        hasAudioTracks: audio,
+        includedAudioFiles: audio ? [{ ino: id, metadata: { size: 1, mtimeMs: 1, path: `/a/${id}.m4b` } }] : [],
+        ebookFile: audio ? null : { ino: id, ebookFormat: 'epub', metadata: { size: 1, mtimeMs: 1, path: `/e/${id}.epub` } }
+      }
+    })
+
+    beforeEach(() => {
+      global.MetadataPath = '/nonexistent-readalong-test'
+      for (let i = 0; i < 5; i++) manager.linksByItemId.set(`q${i}`, { id: `l${i}`, audioLibraryItemId: `q${i}`, ebookLibraryItemId: `q${i}`, status: i % 2 ? 'queued' : 'aligning', createdAt: i })
+      sinon.stub(Database, 'libraryItemModel').value({ getExpandedById: async (id) => item(id, id.startsWith('audio')) })
+    })
+
+    it('lists queued and aligning links oldest first', () => {
+      manager.linksByItemId.set('done', { id: 'l9', audioLibraryItemId: 'done', ebookLibraryItemId: 'done', status: 'ready', createdAt: 0 })
+      expect(manager.getQueue().map((l) => l.id)).to.deep.equal(['l0', 'l1', 'l2', 'l3', 'l4'])
+      expect(manager.isQueueFull()).to.equal(true)
+    })
+
+    it('refuses a new link that needs aligning while the queue is full', async () => {
+      const create = sinon.stub()
+      sinon.stub(Database, 'readAlongLinkModel').value({ create })
+      const result = await manager.link('audio1', 'ebook1', { id: 'u', username: 'admin' })
+      expect(result.statusCode).to.equal(429)
+      expect(create.called).to.equal(false)
+    })
+
+    it('still links books whose alignment already exists', async () => {
+      const link = { id: 'new', audioLibraryItemId: 'audio1', ebookLibraryItemId: 'ebook1', status: 'queued' }
+      sinon.stub(Database, 'readAlongLinkModel').value({ create: sinon.stub().resolves(link) })
+      sinon.stub(manager, 'getMapPath').returns(__filename)
+      sinon.stub(manager, 'cacheLink').resolves()
+      sinon.stub(manager, 'emitItemUpdates')
+      sinon.stub(manager, 'submit').resolves()
+      const result = await manager.link('audio1', 'ebook1', { id: 'u', username: 'admin' })
+      expect(result.link).to.equal(link)
+    })
+  })
 })

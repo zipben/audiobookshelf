@@ -29,6 +29,8 @@ const MAX_GAP_SECONDS = 20
 // up to ~40 before it. Within this window the two positions count as the same place.
 const PAGE_SENTENCES_AHEAD = 100
 const PAGE_SENTENCES_BEHIND = 40
+// Links waiting for or being aligned at once; the aligner works through them one by one
+const QUEUE_LIMIT = 5
 
 /**
  * @typedef Anchor
@@ -164,6 +166,28 @@ class ReadAlongManager {
     }
   }
 
+  get queueLimit() {
+    return QUEUE_LIMIT
+  }
+
+  /**
+   * @returns {import('../models/ReadAlongLink')[]} links waiting for or being aligned, oldest first
+   */
+  getQueue() {
+    return [...new Set(this.linksByItemId.values())].filter((l) => ['queued', 'aligning'].includes(l.status)).sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  isQueueFull() {
+    return this.getQueue().length >= QUEUE_LIMIT
+  }
+
+  /**
+   * @param {string} contentKey
+   */
+  getMapPath(contentKey) {
+    return Path.posix.join(this.readAlongPath, contentKey, 'map.json')
+  }
+
   /**
    * @param {string} libraryItemId
    * @returns {import('../models/ReadAlongLink')|null}
@@ -247,10 +271,16 @@ class ReadAlongManager {
       if (existing) return { error: 'One of these books is already linked. Unlink it first.', statusCode: 409 }
     }
 
+    const contentKey = this.getContentKey(audioItem, ebookItem)
+    // Files that were aligned before reuse their map and skip the queue
+    if (this.isQueueFull() && !(await fs.pathExists(this.getMapPath(contentKey)))) {
+      return { error: `The read-along queue is full (${QUEUE_LIMIT} books). Try again when one finishes.`, statusCode: 429 }
+    }
+
     const link = await Database.readAlongLinkModel.create({
       audioLibraryItemId: audioItem.id,
       ebookLibraryItemId: ebookItem.id,
-      contentKey: this.getContentKey(audioItem, ebookItem),
+      contentKey,
       status: 'queued',
       createdByUserId: user.id
     })
@@ -346,7 +376,7 @@ class ReadAlongManager {
   }
 
   async poll() {
-    const pending = [...new Set(this.linksByItemId.values())].filter((l) => ['queued', 'aligning'].includes(l.status))
+    const pending = this.getQueue()
     if (!pending.length) {
       clearInterval(this.pollTimer)
       this.pollTimer = null
@@ -401,7 +431,7 @@ class ReadAlongManager {
       this.mapCache.set(contentKey, cached)
       return cached
     }
-    const mapPath = Path.posix.join(this.readAlongPath, contentKey, 'map.json')
+    const mapPath = this.getMapPath(contentKey)
     if (!(await fs.pathExists(mapPath))) return null
     /** @type {ReadAlongMap} */
     // libs/fsExtra has no readJson
