@@ -333,13 +333,42 @@ class ReadAlongManager {
   }
 
   /**
+   * Whether the aligner is paused, or null when it cannot be reached
+   *
+   * @returns {Promise<boolean|null>}
+   */
+  async getAlignerPaused() {
+    try {
+      const health = await this.alignerRequest('/health', {}, 3000)
+      return !!health?.paused
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Pausing freezes the job being aligned (freeing the CPU) and holds the queue
+   *
+   * @param {boolean} paused
+   * @returns {Promise<boolean>} the aligner's state afterwards
+   */
+  async setAlignerPaused(paused) {
+    const body = await this.alignerRequest(paused ? '/pause' : '/resume', { method: 'POST' })
+    if (!body) throw new Error('This aligner version cannot pause')
+    Logger.info(`[ReadAlongManager] Aligner ${body.paused ? 'paused' : 'resumed'}`)
+    SocketAuthority.adminEmitter('readalong_paused', { paused: body.paused })
+    return body.paused
+  }
+
+  /**
    * @param {string} path
    * @param {RequestInit} [init]
+   * @param {number} [timeoutMs]
    */
-  async alignerRequest(path, init = {}) {
+  async alignerRequest(path, init = {}, timeoutMs = 15000) {
     const headers = { 'Content-Type': 'application/json' }
     if (ALIGNER_TOKEN) headers.Authorization = `Bearer ${ALIGNER_TOKEN}`
-    const res = await fetch(`${ALIGNER_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15000) })
+    const res = await fetch(`${ALIGNER_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) })
     const body = await res.json().catch(() => ({}))
     if (res.status === 404) return null
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)

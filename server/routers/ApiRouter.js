@@ -157,6 +157,8 @@ class ApiRouter {
     this.router.get('/readalong/matches', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.getMatches.bind(this))
     this.router.get('/readalong/queue', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.getQueue.bind(this))
     this.router.post('/readalong/link', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.linkPair.bind(this))
+    this.router.post('/readalong/pause', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.setPaused.bind(this))
+    this.router.post('/readalong/resume', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.setPaused.bind(this))
 
     //
     // User Routes

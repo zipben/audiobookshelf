@@ -233,12 +233,29 @@ class ReadAlongController {
     const byId = new Map(items.map((li) => [li.id, li]))
     return {
       queueLimit: ReadAlongManager.queueLimit,
+      alignerPaused: await ReadAlongManager.getAlignerPaused(),
       queue: queue.map((link) => ({
         ...link.toJSON(),
         title: byId.get(link.audioLibraryItemId)?.title || '',
         authorName: byId.get(link.audioLibraryItemId)?.authorNamesFirstLast || ''
       }))
     }
+  }
+
+  /**
+   * POST: /api/readalong/pause and /api/readalong/resume
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async setPaused(req, res) {
+    try {
+      await ReadAlongManager.setAlignerPaused(req.path.endsWith('/pause'))
+    } catch (error) {
+      Logger.error('[ReadAlongController] Could not pause or resume the aligner', error)
+      return res.status(502).send(`Could not reach the aligner: ${error.message}`)
+    }
+    res.json(await ReadAlongController.queueJSON())
   }
 
   /**

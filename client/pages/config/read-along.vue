@@ -10,13 +10,15 @@
         <div class="flex items-center px-3 py-1.5 bg-primary/40 border-b border-white/10 rounded-t-md">
           <p class="text-sm font-semibold text-gray-100">{{ $strings.HeaderReadAlongQueue }}</p>
           <span class="text-xs pl-2" :class="queueFull ? 'text-warning' : 'text-gray-400'">{{ queue.length }} / {{ queueLimit }}</span>
+          <div class="grow" />
+          <ui-btn v-if="alignerPaused !== null" small :loading="pausing" :color="alignerPaused ? 'bg-success' : 'bg-primary'" @click="togglePaused">{{ alignerPaused ? $strings.ButtonReadAlongResume : $strings.ButtonReadAlongPause }}</ui-btn>
         </div>
         <p v-if="!queue.length" class="text-sm text-gray-400 px-3 py-2">{{ $strings.MessageReadAlongQueueEmpty }}</p>
         <div v-for="link in queue" :key="link.id" class="flex items-center px-3 py-1.5 border-b border-white/5 last:border-b-0 text-sm">
           <nuxt-link :to="`/item/${link.audioLibraryItemId}`" class="text-gray-100 hover:underline truncate">{{ link.title }}</nuxt-link>
           <span v-if="link.authorName" class="text-gray-400 truncate pl-2">· {{ link.authorName }}</span>
           <div class="grow" />
-          <span class="text-xs text-gray-300 pl-3 shrink-0">{{ link.status === 'aligning' ? $getString('LabelReadAlongAligning', [Math.round((link.progress || 0) * 100)]) : $strings.LabelReadAlongQueued }}</span>
+          <span class="text-xs text-gray-300 pl-3 shrink-0">{{ link.status === 'aligning' ? $getString(alignerPaused ? 'LabelReadAlongPaused' : 'LabelReadAlongAligning', [Math.round((link.progress || 0) * 100)]) : $strings.LabelReadAlongQueued }}</span>
         </div>
       </div>
 
@@ -73,6 +75,9 @@ export default {
       results: [],
       queue: [],
       queueLimit: 5,
+      // null when the aligner cannot be reached, which hides the pause button
+      alignerPaused: null,
+      pausing: false,
       selectedMatch: {},
       linkingId: null,
       search: ''
@@ -103,6 +108,19 @@ export default {
     setQueue(data) {
       this.queue = data.queue
       this.queueLimit = data.queueLimit
+      this.alignerPaused = data.alignerPaused ?? null
+    },
+    async togglePaused() {
+      this.pausing = true
+      try {
+        this.setQueue(await this.$axios.$post(this.alignerPaused ? '/api/readalong/resume' : '/api/readalong/pause'))
+      } catch (error) {
+        this.$toast.error(error.response?.data || error.message)
+      }
+      this.pausing = false
+    },
+    readAlongPaused(data) {
+      this.alignerPaused = data.paused
     },
     async load() {
       this.loading = true
@@ -148,9 +166,11 @@ export default {
   mounted() {
     this.load()
     this.$root.socket.on('readalong_updated', this.loadQueue)
+    this.$root.socket.on('readalong_paused', this.readAlongPaused)
   },
   beforeDestroy() {
     this.$root.socket.off('readalong_updated', this.loadQueue)
+    this.$root.socket.off('readalong_paused', this.readAlongPaused)
   }
 }
 </script>

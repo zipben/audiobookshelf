@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
-import { ALIGNER_VERSION, runJob } from './pipeline.js'
+import { ALIGNER_VERSION, runJob, setChildrenPaused } from './pipeline.js'
 
 const PORT = Number(process.env.PORT) || 8790
 const READALONG_DIR = process.env.READALONG_DIR || '/readalong'
@@ -18,6 +18,7 @@ const TOKEN = process.env.ALIGNER_TOKEN || ''
  * @property {number} queuedAt
  * @property {number|null} startedAt
  * @property {number|null} finishedAt
+ * @property {number} pausedMs time spent paused while aligning, left out of the ETA
  * @property {import('./pipeline.js').Job} job
  */
 
@@ -26,6 +27,9 @@ const jobs = new Map()
 /** @type {string[]} */
 const queue = []
 let running = false
+// Paused: the running job is frozen and no queued job starts. Not kept across restarts.
+let paused = false
+let pausedAt = null
 // Finished and failed jobs stay listed this long, so a status panel can show them
 const RECENT_MS = 6 * 60 * 60 * 1000
 
@@ -42,8 +46,25 @@ async function readMapSummary(key) {
   }
 }
 
+/** @param {boolean} pause */
+function setPaused(pause) {
+  if (pause === paused) return
+  paused = pause
+  setChildrenPaused(pause)
+  if (pause) {
+    pausedAt = Date.now()
+    log('paused')
+  } else {
+    const pausedFor = Date.now() - pausedAt
+    for (const state of jobs.values()) if (state.state === 'aligning') state.pausedMs += pausedFor
+    pausedAt = null
+    log(`resumed after ${Math.round(pausedFor / 60000)} min`)
+    pump()
+  }
+}
+
 async function pump() {
-  if (running) return
+  if (running || paused) return
   const key = queue.shift()
   if (!key) return
   const state = jobs.get(key)
@@ -119,7 +140,8 @@ function listJobs() {
     }
     // Progress is reported per audio chunk, so wait for a little before guessing
     if (state.state === 'aligning' && state.progress > 0.02) {
-      const elapsed = (now - state.startedAt) / 1000
+      const pausedMs = state.pausedMs + (paused ? now - pausedAt : 0)
+      const elapsed = (now - state.startedAt - pausedMs) / 1000
       job.etaSeconds = Math.round((elapsed / state.progress) * (1 - state.progress))
     }
     return job
@@ -127,6 +149,7 @@ function listJobs() {
   const all = [...jobs.values()]
   return {
     alignerVersion: ALIGNER_VERSION,
+    paused,
     running: all.filter((s) => s.state === 'aligning').map(describe),
     queued: queue.map((key) => describe(jobs.get(key))),
     recent: all
@@ -146,7 +169,12 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://aligner')
 
     if (req.method === 'GET' && url.pathname === '/health') {
-      return send(200, { ok: true, alignerVersion: ALIGNER_VERSION, running, queued: queue.length })
+      return send(200, { ok: true, alignerVersion: ALIGNER_VERSION, running, paused, queued: queue.length })
+    }
+
+    if (req.method === 'POST' && (url.pathname === '/pause' || url.pathname === '/resume')) {
+      setPaused(url.pathname === '/pause')
+      return send(200, { paused })
     }
 
     if (req.method === 'POST' && url.pathname === '/jobs') {
@@ -169,7 +197,7 @@ const server = createServer(async (req, res) => {
       if (existing && !force && existing.state !== 'failed') return send(200, existing)
       if (existing && ['queued', 'aligning'].includes(existing.state)) return send(409, { error: 'Job is already running' })
 
-      jobs.set(body.key, { key: body.key, state: 'queued', progress: 0, error: null, queuedAt: Date.now(), startedAt: null, finishedAt: null, job: body })
+      jobs.set(body.key, { key: body.key, state: 'queued', progress: 0, error: null, queuedAt: Date.now(), startedAt: null, finishedAt: null, pausedMs: 0, job: body })
       queue.push(body.key)
       log(`[${body.key}] queued`)
       pump()

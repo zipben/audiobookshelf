@@ -20,6 +20,30 @@ export const ALIGNER_VERSION = `storyteller-align@${ALIGN_PACKAGE.version}`
 // Share of the progress bar given to the speech model pass; alignment and map building get the rest
 const EMIT_SHARE = 0.9
 
+/** @type {Set<import('node:child_process').ChildProcess>} */
+const activeChildren = new Set()
+let childrenPaused = false
+
+/**
+ * Freezes (SIGSTOP) or thaws (SIGCONT) every running aligner process and anything it
+ * spawned, such as ffmpeg. A child started while paused is frozen as soon as it starts.
+ *
+ * @param {boolean} paused
+ */
+export function setChildrenPaused(paused) {
+  childrenPaused = paused
+  for (const child of activeChildren) signalGroup(child, paused ? 'SIGSTOP' : 'SIGCONT')
+}
+
+function signalGroup(child, signal) {
+  try {
+    // Negative pid: the whole process group, which the child leads because it is detached
+    process.kill(-child.pid, signal)
+  } catch {
+    // Already exited
+  }
+}
+
 /**
  * @typedef Job
  * @property {string} key content hash chosen by Bookfire; names the output folder
@@ -146,7 +170,12 @@ async function probeDuration(file) {
  */
 function run(command, args, onLine) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    // detached puts the child in its own process group, so pausing reaches its children too
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    if (child.pid) {
+      activeChildren.add(child)
+      if (childrenPaused) signalGroup(child, 'SIGSTOP')
+    }
     const tail = []
     for (const stream of [child.stdout, child.stderr]) {
       let buffered = ''
@@ -164,6 +193,7 @@ function run(command, args, onLine) {
     }
     child.on('error', reject)
     child.on('close', (code) => {
+      activeChildren.delete(child)
       if (code === 0) resolve()
       else
         reject(

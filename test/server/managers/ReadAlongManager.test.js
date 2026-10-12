@@ -279,4 +279,37 @@ describe('ReadAlongManager', () => {
       expect(result.link).to.equal(link)
     })
   })
+
+  describe('pausing the aligner', () => {
+    it('reports paused, or null when the aligner cannot be reached', async () => {
+      const request = sinon.stub(manager, 'alignerRequest')
+      request.withArgs('/health').resolves({ ok: true, paused: true })
+      expect(await manager.getAlignerPaused()).to.equal(true)
+      request.withArgs('/health').rejects(new Error('ECONNREFUSED'))
+      expect(await manager.getAlignerPaused()).to.equal(null)
+    })
+
+    it('pauses and resumes, telling admins', async () => {
+      const request = sinon.stub(manager, 'alignerRequest')
+      request.withArgs('/pause').resolves({ paused: true })
+      request.withArgs('/resume').resolves({ paused: false })
+      const emit = sinon.stub(SocketAuthority, 'adminEmitter')
+      expect(await manager.setAlignerPaused(true)).to.equal(true)
+      expect(request.firstCall.args[1]).to.deep.equal({ method: 'POST' })
+      expect(await manager.setAlignerPaused(false)).to.equal(false)
+      expect(emit.args).to.deep.equal([
+        ['readalong_paused', { paused: true }],
+        ['readalong_paused', { paused: false }]
+      ])
+    })
+
+    it('fails on an aligner too old to pause', async () => {
+      sinon.stub(manager, 'alignerRequest').resolves(null)
+      const emit = sinon.stub(SocketAuthority, 'adminEmitter')
+      let error
+      await manager.setAlignerPaused(true).catch((e) => (error = e))
+      expect(error).to.be.an('error')
+      expect(emit.called).to.equal(false)
+    })
+  })
 })
