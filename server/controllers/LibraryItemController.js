@@ -11,7 +11,8 @@ const Watcher = require('../Watcher')
 const zipHelpers = require('../utils/zipHelpers')
 const { reqSupportsWebp, clampPositiveInt } = require('../utils/index')
 const { ScanResult, AudioMimeType } = require('../utils/constants')
-const { getAudioMimeTypeFromExtname, encodeUriPath, filePathToPOSIX } = require('../utils/fileUtils')
+const { getAudioMimeTypeFromExtname, encodeUriPath, filePathToPOSIX, sanitizeFilename } = require('../utils/fileUtils')
+const { getKepub } = require('../utils/kepubify')
 const LibraryItemScanner = require('../scanner/LibraryItemScanner')
 const AudioFileScanner = require('../scanner/AudioFileScanner')
 const Scanner = require('../scanner/Scanner')
@@ -1254,6 +1255,47 @@ class LibraryItemController {
       Logger.info(`[LibraryItemController] Downloaded ebook file "${ebookFilePath}"`)
     } catch (error) {
       Logger.error(`[LibraryItemController] Failed to download ebook file "${ebookFilePath}"`, error)
+      LibraryItemController.handleDownloadError(error, res)
+    }
+  }
+
+  /**
+   * GET: /api/items/:id/ebook-kepub
+   * Download the primary epub converted to a Kobo kepub (cached after the first conversion)
+   *
+   * @param {LibraryItemControllerRequest} req
+   * @param {Response} res
+   */
+  async downloadKepub(req, res) {
+    if (!req.user.canDownload) {
+      Logger.warn(`User "${req.user.username}" attempted to download kepub without permission`)
+      return res.sendStatus(403)
+    }
+    const ebookFile = req.libraryItem.media?.ebookFile
+    if (!ebookFile) return res.sendStatus(404)
+    if (ebookFile.ebookFormat !== 'epub') {
+      return res.status(400).send('Only epub ebooks can be converted to kepub')
+    }
+
+    const title = req.libraryItem.media.title || Path.basename(ebookFile.metadata.path, Path.extname(ebookFile.metadata.path))
+    Logger.info(`[LibraryItemController] User "${req.user.username}" requested kepub download for "${title}"`)
+
+    let kepubPath
+    try {
+      kepubPath = await getKepub(req.libraryItem.id, ebookFile)
+    } catch (error) {
+      Logger.error(`[LibraryItemController] kepub conversion failed for "${ebookFile.metadata.path}"`, error)
+      if (error.code === 'ENOENT' && error.syscall?.startsWith('spawn')) return res.status(500).send('kepubify is not installed')
+      return res.status(500).send('Conversion to kepub failed')
+    }
+
+    try {
+      const filename = `${sanitizeFilename(title)}.kepub.epub`
+      res.setHeader('Content-Type', 'application/epub+zip')
+      await new Promise((resolve, reject) => res.download(kepubPath, filename, (error) => (error ? reject(error) : resolve())))
+      Logger.info(`[LibraryItemController] Downloaded kepub "${filename}"`)
+    } catch (error) {
+      Logger.error(`[LibraryItemController] Failed to send kepub "${kepubPath}"`, error)
       LibraryItemController.handleDownloadError(error, res)
     }
   }

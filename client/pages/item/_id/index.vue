@@ -547,6 +547,13 @@ export default {
         })
       }
 
+      if (this.userCanDownload && this.ebookFile?.ebookFormat === 'epub') {
+        items.push({
+          text: this.$strings.LabelDownloadForKobo,
+          action: 'downloadKepub'
+        })
+      }
+
       if (this.ebookFile && this.$store.state.libraries.ereaderDevices?.length) {
         items.push({
           text: this.$strings.LabelSendEbookToDevice,
@@ -877,6 +884,10 @@ export default {
     downloadLibraryItem() {
       this.$downloadFile(this.downloadUrl)
     },
+    downloadKepub() {
+      this.$toast.info(this.$strings.ToastKepubPreparing)
+      this.$downloadFile(`${process.env.serverUrl}/api/items/${this.libraryItemId}/ebook-kepub?token=${this.userToken}`)
+    },
     deleteLibraryItem() {
       const payload = {
         message: this.$strings.MessageConfirmDeleteLibraryItem,
@@ -961,6 +972,8 @@ export default {
         this.clickRSSFeed()
       } else if (action === 'download') {
         this.downloadLibraryItem()
+      } else if (action === 'downloadKepub') {
+        this.downloadKepub()
       } else if (action === 'delete') {
         this.deleteLibraryItem()
       } else if (action === 'sendToDevice') {

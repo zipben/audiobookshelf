@@ -38,6 +38,17 @@ RUN case "$TARGETPLATFORM" in \
   unzip /tmp/library.zip -d $NUSQLITE3_DIR && \
   rm /tmp/library.zip
 
+# kepubify (epub -> Kobo kepub conversion for "Download for Kobo"), pinned + checksum-verified
+ARG KEPUBIFY_VERSION=v4.0.4
+RUN case "$TARGETPLATFORM" in \
+  "linux/amd64") KEPUBIFY_ASSET="kepubify-linux-64bit"; KEPUBIFY_SHA256="37d7628d26c5c906f607f24b36f781f306075e7073a6fe7820a751bb60431fc5" ;; \
+  "linux/arm64") KEPUBIFY_ASSET="kepubify-linux-arm64"; KEPUBIFY_SHA256="5a15b8f6f6a96216c69330601bca29638cfee50f7bf48712795cff88ae2d03a3" ;; \
+  *) echo "Unsupported platform: $TARGETPLATFORM" && exit 1 ;; \
+  esac && \
+  curl -fL -o /usr/local/bin/kepubify "https://github.com/pgaskin/kepubify/releases/download/${KEPUBIFY_VERSION}/${KEPUBIFY_ASSET}" && \
+  echo "${KEPUBIFY_SHA256}  /usr/local/bin/kepubify" | sha256sum -c - && \
+  chmod 755 /usr/local/bin/kepubify
+
 RUN npm ci --only=production
 
 ### STAGE 2: Create minimal runtime image ###
@@ -58,6 +69,7 @@ WORKDIR /app
 COPY --from=build-client /client/dist /app/client/dist
 COPY --from=build-server /server /app
 COPY --from=build-server ${NUSQLITE3_PATH} ${NUSQLITE3_PATH}
+COPY --from=build-server /usr/local/bin/kepubify /usr/local/bin/kepubify
 
 EXPOSE 80
 

@@ -135,6 +135,7 @@ class ApiRouter {
     this.router.get('/items/:id/file/:fileid/download', LibraryItemController.middleware.bind(this), LibraryItemController.downloadLibraryFile.bind(this))
     this.router.get('/items/:id/kindle-location', LibraryItemController.middleware.bind(this), LibraryItemController.getKindleLocation.bind(this))
     this.router.get('/items/:id/kindle-location/cfi', LibraryItemController.middleware.bind(this), LibraryItemController.getKindleLocationCfi.bind(this))
+    this.router.get('/items/:id/ebook-kepub', LibraryItemController.middleware.bind(this), LibraryItemController.downloadKepub.bind(this))
     this.router.get('/items/:id/ebook/:fileid?', LibraryItemController.middleware.bind(this), LibraryItemController.getEBookFile.bind(this))
     this.router.patch('/items/:id/ebook/:fileid/status', LibraryItemController.middleware.bind(this), LibraryItemController.updateEbookFileStatus.bind(this))
     this.router.post('/items/:id/ebook/:fileid/promote', LibraryItemController.middleware.bind(this), LibraryItemController.promoteEbookFile.bind(this))
