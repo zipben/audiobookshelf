@@ -90,8 +90,13 @@ class SearchController {
       const author = getQueryParamAsString(query, 'author', '')
       const id = getQueryParamAsString(query, 'id', undefined)
 
+      // Duration in seconds of not-yet-uploaded audio (upload page), used to rank Audible results like the Match tab does
+      const durationParam = Number(getQueryParamAsString(query, 'duration', ''))
+      const uploadDuration = Number.isFinite(durationParam) && durationParam > 0 ? durationParam : null
+
       // Fetch library item
-      const libraryItem = id ? await SearchController.fetchLibraryItem(id) : null
+      let libraryItem = id ? await SearchController.fetchLibraryItem(id) : null
+      if (!libraryItem && uploadDuration) libraryItem = { media: { duration: uploadDuration } }
 
       const results = await BookFinder.search(libraryItem, provider, title, author)
       res.json(results)

@@ -50,6 +50,19 @@
         </div>
       </div>
 
+      <div v-if="matches.length" class="mt-6">
+        <div class="flex items-center mb-1 cursor-pointer select-none" @click="showMatches = !showMatches">
+          <span class="material-symbols text-lg text-white/70">{{ showMatches ? 'expand_more' : 'chevron_right' }}</span>
+          <p class="text-sm font-semibold pl-1">{{ $getString('LabelUploaderMatches', [matches.length]) }}</p>
+          <p class="text-xs text-white/50 pl-2">{{ $strings.LabelUploaderMatchesHelp }}</p>
+        </div>
+        <div v-show="showMatches" class="max-h-96 overflow-y-auto border border-white/10 rounded-sm">
+          <div v-for="(match, index) in matches" :key="index" class="relative" :class="index === selectedMatchIndex ? 'bg-success/15 border-l-4 border-success' : 'border-l-4 border-transparent'">
+            <cards-book-match-card :book="match" :current-book-duration="audioDuration" :is-podcast="false" @select="selectMatch(index)" />
+          </div>
+        </div>
+      </div>
+
       <tables-uploaded-files-table :files="item.itemFiles" :title="$strings.HeaderItemFiles" class="mt-8" />
       <tables-uploaded-files-table v-if="item.otherFiles.length" :title="$strings.HeaderOtherFiles" :files="item.otherFiles" />
       <tables-uploaded-files-table v-if="item.ignoredFiles.length" :title="$strings.HeaderIgnoredFiles" :files="item.ignoredFiles" />
@@ -109,6 +122,10 @@ export default {
       uploadFailed: false,
       uploadSuccess: false,
       isFetchingMetadata: false,
+      matches: [],
+      selectedMatchIndex: -1,
+      showMatches: true,
+      audioDuration: 0,
       uploadProgress: {
         loaded: 0,
         total: 0
@@ -181,20 +198,20 @@ export default {
       this.error = ''
 
       try {
+        // Wait for the local audio duration so Audible results are ranked by runtime (same as the Match tab)
+        if (this.durationPromise) await this.durationPromise
         const searchQueryString = new URLSearchParams({
           title: this.itemData.title,
-          author: this.itemData.author,
+          author: this.itemData.author || '',
           provider: this.provider
         })
-        const [bestCandidate, ..._rest] = await this.$axios.$get(`/api/search/books?${searchQueryString}`)
+        if (this.audioDuration > 0) searchQueryString.set('duration', Math.round(this.audioDuration))
+        const results = await this.$axios.$get(`/api/search/books?${searchQueryString}`, { timeout: 20000 })
+        this.matches = Array.isArray(results) ? results.filter((r) => r && r.title) : []
+        this.selectedMatchIndex = -1
 
-        if (bestCandidate) {
-          this.itemData = {
-            ...this.itemData,
-            title: bestCandidate.title,
-            author: bestCandidate.author,
-            series: (bestCandidate.series || [])[0]?.series
-          }
+        if (this.matches.length) {
+          this.selectMatch(0)
         } else {
           this.error = this.$strings.ErrorUploadFetchMetadataNoResults
         }
@@ -204,6 +221,43 @@ export default {
       } finally {
         this.isFetchingMetadata = false
       }
+    },
+    selectMatch(index) {
+      const match = this.matches[index]
+      if (!match) return
+      this.selectedMatchIndex = index
+      this.error = ''
+      this.itemData = {
+        ...this.itemData,
+        title: match.title,
+        author: match.author || '',
+        series: (match.series || [])[0]?.series || ''
+      }
+    },
+    readFileDuration(file) {
+      return new Promise((resolve) => {
+        const url = URL.createObjectURL(file)
+        const audio = document.createElement('audio')
+        let done = false
+        const finish = (duration) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          audio.removeAttribute('src')
+          URL.revokeObjectURL(url)
+          resolve(isFinite(duration) ? duration : 0)
+        }
+        const timer = setTimeout(() => finish(0), 15000)
+        audio.preload = 'metadata'
+        audio.onloadedmetadata = () => finish(audio.duration)
+        audio.onerror = () => finish(0)
+        audio.src = url
+      })
+    },
+    async computeAudioDuration() {
+      const audioFiles = (this.item?.itemFiles || []).filter((f) => f.filetype === 'audio' && f instanceof Blob)
+      const durations = await Promise.all(audioFiles.map((f) => this.readFileDuration(f)))
+      this.audioDuration = durations.reduce((sum, d) => sum + d, 0)
     },
     getData() {
       if (!this.itemData.title) {
@@ -225,6 +279,7 @@ export default {
       this.itemData.title = this.item.title
       this.itemData.author = this.item.author
       this.itemData.series = this.item.series
+      if (!this.isPodcast) this.durationPromise = this.computeAudioDuration()
     }
   }
 }
