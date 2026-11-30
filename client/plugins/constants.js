@@ -41,6 +41,8 @@ const Constants = {
   SupportedFileTypes,
   DownloadStatus,
   BookCoverAspectRatio,
+  // height / width of the text snippet cards in Articles libraries (slightly wider than square)
+  ArticleCardAspectRatio: 0.8,
   BookshelfView,
   PlayMethod,
   SleepTimerTypes

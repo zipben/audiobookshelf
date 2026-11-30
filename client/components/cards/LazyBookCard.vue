@@ -14,20 +14,26 @@
       </div>
 
       <div class="w-full h-full absolute top-0 left-0 rounded-sm overflow-hidden z-10">
-        <div cy-id="titleImageNotReady" v-show="libraryItem && !imageReady" aria-hidden="true" class="absolute top-0 left-0 w-full h-full flex items-center justify-center" :style="{ padding: 0.5 + 'em' }">
+        <div cy-id="titleImageNotReady" v-show="libraryItem && !imageReady && !showTextCover" aria-hidden="true" class="absolute top-0 left-0 w-full h-full flex items-center justify-center" :style="{ padding: 0.5 + 'em' }">
           <p :style="{ fontSize: 0.8 + 'em' }" class="text-gray-300 text-center">{{ title }}</p>
         </div>
 
         <!-- Cover Image -->
-        <img cy-id="coverImage" v-if="libraryItem" :alt="`${displayTitle}, ${$strings.LabelCover}`" ref="cover" aria-hidden="true" :src="bookCoverSrc" class="relative w-full h-full transition-opacity duration-300" :class="showCoverBg ? 'object-contain' : 'object-fill'" @load="imageLoaded" :style="{ opacity: imageReady ? 1 : 0 }" />
+        <!-- Articles: opening text of the article instead of an image -->
+        <div cy-id="articleTextCover" v-if="libraryItem && showTextCover" aria-hidden="true" class="article-text-cover absolute top-0 left-0 w-full h-full overflow-hidden text-left" dir="auto" :style="{ padding: '0.6em 0.7em', maskImage: 'linear-gradient(to bottom, black 70%, transparent 97%)', WebkitMaskImage: 'linear-gradient(to bottom, black 70%, transparent 97%)' }">
+          <p class="font-semibold leading-tight text-gray-100" :style="{ fontSize: 0.72 + 'em', marginBottom: '0.35em' }">{{ titleCleaned }}</p>
+          <p class="whitespace-pre-line text-gray-300" :style="{ fontSize: 0.6 + 'em', lineHeight: 1.35 }">{{ articleSnippet || authorCleaned }}</p>
+        </div>
+
+        <img cy-id="coverImage" v-if="libraryItem && !showTextCover" :alt="`${displayTitle}, ${$strings.LabelCover}`" ref="cover" aria-hidden="true" :src="bookCoverSrc" class="relative w-full h-full transition-opacity duration-300" :class="showCoverBg ? 'object-contain' : 'object-fill'" @load="imageLoaded" :style="{ opacity: imageReady ? 1 : 0 }" />
 
         <!-- Placeholder Cover Title & Author -->
-        <div cy-id="placeholderTitle" v-if="!hasCover" class="absolute top-0 left-0 right-0 bottom-0 w-full h-full flex items-center justify-center" :style="{ padding: placeholderCoverPadding + 'em' }">
+        <div cy-id="placeholderTitle" v-if="!hasCover && !showTextCover" class="absolute top-0 left-0 right-0 bottom-0 w-full h-full flex items-center justify-center" :style="{ padding: placeholderCoverPadding + 'em' }">
           <div>
             <p cy-id="placeholderTitleText" aria-hidden="true" class="text-center" style="color: rgb(247 223 187)" :style="{ fontSize: titleFontSize + 'em' }">{{ titleCleaned }}</p>
           </div>
         </div>
-        <div cy-id="placeholderAuthor" v-if="!hasCover" class="absolute left-0 right-0 w-full flex items-center justify-center" :style="{ padding: placeholderCoverPadding + 'em', bottom: authorBottom + 'em' }">
+        <div cy-id="placeholderAuthor" v-if="!hasCover && !showTextCover" class="absolute left-0 right-0 w-full flex items-center justify-center" :style="{ padding: placeholderCoverPadding + 'em', bottom: authorBottom + 'em' }">
           <p cy-id="placeholderAuthorText" aria-hidden="true" class="text-center" style="color: rgb(247 223 187); opacity: 0.75" :style="{ fontSize: authorFontSize + 'em' }">{{ authorCleaned }}</p>
         </div>
 
@@ -298,6 +304,28 @@ export default {
     },
     hasCover() {
       return !!this.media.coverPath
+    },
+    isArticlesLibrary() {
+      return this.store.getters['libraries/getLibraryIsArticles'](this.libraryId || this.store.state.libraries.currentLibraryId)
+    },
+    showTextCover() {
+      return this.isArticlesLibrary
+    },
+    /** Opening text of a captured article (stored as its description, minus the trailing "Source: url" line) */
+    articleSnippet() {
+      const description = this.mediaMetadata.description || ''
+      if (!description) return ''
+      const text = description
+        .replace(/<\/(p|div|h\d|li|blockquote)>|<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/(^|\n)Source: https?:\/\/\S+\s*$/, '')
+      return text.replace(/\n{2,}/g, '\n').trim().slice(0, 900)
     },
     squareAspectRatio() {
       return this.bookCoverAspectRatio === 1

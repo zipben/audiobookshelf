@@ -680,7 +680,7 @@ class BookScanner {
       coverPath: undefined
     }
 
-    const bookMetadataSourceHandler = new BookScanner.BookMetadataSourceHandler(bookMetadata, audioFiles, ebookFileScanData, libraryItemData, libraryScan, existingLibraryItemId)
+    const bookMetadataSourceHandler = new BookScanner.BookMetadataSourceHandler(bookMetadata, audioFiles, ebookFileScanData, libraryItemData, libraryScan, existingLibraryItemId, librarySettings)
     const metadataPrecedence = librarySettings.metadataPrecedence || Database.libraryModel.defaultMetadataPrecedence
     libraryScan.addLog(LogLevel.DEBUG, `"${bookMetadata.title}" Getting metadata with precedence [${metadataPrecedence.join(', ')}]`)
     for (const metadataSource of metadataPrecedence) {
@@ -715,8 +715,10 @@ class BookScanner {
      * @param {import('./LibraryItemScanData')} libraryItemData
      * @param {LibraryScan} libraryScan
      * @param {string} existingLibraryItemId
+     * @param {import('../models/Library').LibrarySettingsObject} [librarySettings]
      */
-    constructor(bookMetadata, audioFiles, ebookFileScanData, libraryItemData, libraryScan, existingLibraryItemId) {
+    constructor(bookMetadata, audioFiles, ebookFileScanData, libraryItemData, libraryScan, existingLibraryItemId, librarySettings = null) {
+      this.librarySettings = librarySettings || {}
       this.bookMetadata = bookMetadata
       this.audioFiles = audioFiles
       this.ebookFileScanData = ebookFileScanData
@@ -729,7 +731,30 @@ class BookScanner {
      * Metadata parsed from folder names/structure
      */
     folderStructure() {
+      if (this.librarySettings.articlesLibrary) {
+        this.articlesFolderStructure()
+        return
+      }
       this.libraryItemData.setBookMetadataFromFilenames(this.bookMetadata)
+    }
+
+    /**
+     * Articles libraries use Site/Author/Title (or Site/Title) folders.
+     * Site maps to publisher, Author to author (falls back to Site), no series.
+     */
+    articlesFolderStructure() {
+      const parts = (this.libraryItemData.relPath || '').split('/').filter(Boolean)
+      if (!parts.length) return
+      if (this.libraryItemData.isFile) parts[parts.length - 1] = Path.basename(parts[parts.length - 1], Path.extname(parts[parts.length - 1]))
+      const title = parts[parts.length - 1]
+      if (title) this.bookMetadata.title = title
+      if (parts.length >= 2) {
+        const site = parts[0]
+        const author = parts.length >= 3 ? parts[1] : site
+        this.bookMetadata.publisher = site
+        this.bookMetadata.authors = [author]
+      }
+      this.bookMetadata.series = []
     }
 
     /**

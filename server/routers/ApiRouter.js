@@ -42,6 +42,7 @@ const ToReadController = require('../controllers/ToReadController')
 const DuplicatesController = require('../controllers/DuplicatesController')
 const NerdTinderController = require('../controllers/NerdTinderController')
 const ReadAlongController = require('../controllers/ReadAlongController')
+const ArticleController = require('../controllers/ArticleController')
 
 class ApiRouter {
   constructor(Server) {
@@ -160,6 +161,17 @@ class ApiRouter {
     this.router.post('/readalong/link', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.linkPair.bind(this))
     this.router.post('/readalong/pause', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.setPaused.bind(this))
     this.router.post('/readalong/resume', ReadAlongController.adminMiddleware.bind(this), ReadAlongController.setPaused.bind(this))
+
+    //
+    // Articles library Routes (RSS feeds, link capture, PDF essays)
+    //
+    this.router.post('/libraries/:id/articles', LibraryController.middleware.bind(this), ArticleController.captureUrl.bind(this))
+    this.router.post('/libraries/:id/articles/pdf', LibraryController.middleware.bind(this), ArticleController.uploadPdf.bind(this))
+    this.router.get('/libraries/:id/article-feeds', LibraryController.middleware.bind(this), ArticleController.adminMiddleware.bind(this), ArticleController.getFeeds.bind(this))
+    this.router.post('/libraries/:id/article-feeds', LibraryController.middleware.bind(this), ArticleController.adminMiddleware.bind(this), ArticleController.addFeed.bind(this))
+    this.router.patch('/article-feeds/:feedId', ArticleController.feedMiddleware.bind(this), ArticleController.updateFeed.bind(this))
+    this.router.delete('/article-feeds/:feedId', ArticleController.feedMiddleware.bind(this), ArticleController.removeFeed.bind(this))
+    this.router.post('/article-feeds/:feedId/check', ArticleController.feedMiddleware.bind(this), ArticleController.checkFeed.bind(this))
 
     //
     // User Routes

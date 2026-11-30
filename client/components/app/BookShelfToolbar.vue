@@ -59,6 +59,12 @@
 
         <div class="grow hidden sm:inline-block" />
 
+        <!-- Articles library: capture a link / PDF, manage RSS feeds -->
+        <template v-if="isArticlesLibrary && isLibraryPage && !isBatchSelecting">
+          <ui-btn v-if="userCanUpload" small color="bg-success" class="ml-1 sm:ml-4 whitespace-nowrap" @click="showAddArticleModal = true">{{ $strings.ButtonAddArticle }}</ui-btn>
+          <ui-btn v-if="userIsAdminOrUp" small class="ml-1 sm:ml-2" @click="showFeedsModal = true">{{ $strings.ButtonFeeds }}</ui-btn>
+        </template>
+
         <!-- library filter select -->
         <controls-library-filter-select v-if="isLibraryPage && !isBatchSelecting" v-model="settings.filterBy" class="w-36 sm:w-44 md:w-48 h-7.5 ml-1 sm:ml-4" @change="updateFilter" />
 
@@ -99,6 +105,11 @@
         <ui-context-menu-dropdown v-if="contextMenuItems.length" :items="contextMenuItems" :menu-width="110" class="ml-2" @action="contextMenuAction" />
       </template>
     </div>
+
+    <template v-if="isArticlesLibrary">
+      <modals-articles-add-article-modal v-model="showAddArticleModal" :library-id="currentLibraryId" />
+      <modals-articles-feeds-modal v-if="userIsAdminOrUp" v-model="showFeedsModal" :library-id="currentLibraryId" />
+    </template>
   </div>
 </template>
 
@@ -120,7 +131,9 @@ export default {
       totalEntities: 0,
       processingSeries: false,
       processingIssues: false,
-      processingAuthors: false
+      processingAuthors: false,
+      showAddArticleModal: false,
+      showFeedsModal: false
     }
   },
   computed: {
@@ -220,6 +233,12 @@ export default {
     },
     userCanDownload() {
       return this.$store.getters['user/getUserCanDownload']
+    },
+    userCanUpload() {
+      return this.$store.getters['user/getUserCanUpload']
+    },
+    isArticlesLibrary() {
+      return this.isBookLibrary && !!this.$store.getters['libraries/getCurrentLibrarySettings']?.articlesLibrary
     },
     currentLibraryId() {
       return this.$store.state.libraries.currentLibraryId

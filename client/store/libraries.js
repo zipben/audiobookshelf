@@ -53,9 +53,14 @@ export const getters = {
     if (!getters.getCurrentLibrary) return null
     return getters.getCurrentLibrary.settings
   },
+  /** Articles libraries show a text snippet card that is a bit wider than square */
   getBookCoverAspectRatio: (state, getters) => {
+    if (getters.getCurrentLibrarySettings?.articlesLibrary) return Constants.ArticleCardAspectRatio
     if (!getters.getCurrentLibrarySettings || isNaN(getters.getCurrentLibrarySettings.coverAspectRatio)) return 1
     return getters.getCurrentLibrarySettings.coverAspectRatio === Constants.BookCoverAspectRatio.STANDARD ? 1.6 : 1
+  },
+  getLibraryIsArticles: (state) => (libraryId) => {
+    return !!state.libraries.find((l) => l.id === libraryId)?.settings?.articlesLibrary
   },
   getLibraryIsAudiobooksOnly: (state, getters) => {
     return !!getters.getCurrentLibrarySettings?.audiobooksOnly

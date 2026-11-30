@@ -76,6 +76,7 @@ class Library extends Model {
         skipMatchingMediaWithIsbn: false,
         audiobooksOnly: false,
         epubsAllowScriptedContent: false,
+        articlesLibrary: false,
         hideSingleBookSeries: false,
         onlyShowLaterBooksInContinueSeries: false,
         metadataPrecedence: this.defaultMetadataPrecedence,

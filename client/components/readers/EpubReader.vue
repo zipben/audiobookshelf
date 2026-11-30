@@ -2,13 +2,13 @@
   <div id="epub-reader" class="h-full w-full">
     <div class="h-full flex items-center justify-center">
       <button type="button" aria-label="Previous page" class="w-24 max-w-24 h-full hidden sm:flex items-center overflow-x-hidden justify-center opacity-50 hover:opacity-100">
-        <span v-if="hasPrev" class="material-symbols text-6xl" @mousedown.prevent @click="prev">chevron_left</span>
+        <span v-if="hasPrev && !isScrolled" class="material-symbols text-6xl" @mousedown.prevent @click="prev">chevron_left</span>
       </button>
       <div id="frame" class="w-full" style="height: 80%">
         <div id="viewer"></div>
       </div>
       <button type="button" aria-label="Next page" class="w-24 max-w-24 h-full hidden sm:flex items-center justify-center overflow-x-hidden opacity-50 hover:opacity-100">
-        <span v-if="hasNext" class="material-symbols text-6xl" @mousedown.prevent @click="next">chevron_right</span>
+        <span v-if="hasNext && !isScrolled" class="material-symbols text-6xl" @mousedown.prevent @click="next">chevron_right</span>
       </button>
     </div>
   </div>
@@ -62,6 +62,10 @@ export default {
     /** @returns {string} */
     libraryItemId() {
       return this.libraryItem?.id
+    },
+    /** Articles read as one vertically scrolling page instead of book pages */
+    isScrolled() {
+      return this.$store.getters['libraries/getLibraryIsArticles'](this.libraryItem?.libraryId)
     },
     allowScriptedContent() {
       return this.$store.getters['libraries/getLibraryEpubsAllowScriptedContent']
@@ -130,7 +134,20 @@ export default {
         },
         a: {
           color: `${fontColor}!important`
-        }
+        },
+        ...(this.isScrolled
+          ? {
+              body: {
+                'max-width': '42em!important',
+                margin: '0 auto!important',
+                padding: '1.5em 1.25em 4em!important'
+              },
+              img: {
+                'max-width': '100%!important',
+                height: 'auto!important'
+              }
+            }
+          : {})
       }
     }
   },
@@ -145,7 +162,7 @@ export default {
       const fontScale = settings.fontScale || 100
       this.rendition.themes.fontSize(`${fontScale}%`)
       this.rendition.themes.font(settings.font)
-      this.rendition.spread(settings.spread || 'auto')
+      if (!this.isScrolled) this.rendition.spread(settings.spread || 'auto')
     },
     prev() {
       if (!this.rendition?.manager) return
@@ -372,15 +389,27 @@ export default {
       })
 
       /** @type {ePub.Rendition} */
-      reader.rendition = reader.book.renderTo('viewer', {
-        width: this.readerWidth,
-        height: this.readerHeight * 0.8,
-        allowScriptedContent: this.allowScriptedContent,
-        spread: 'auto',
-        snap: true,
-        manager: 'continuous',
-        flow: 'paginated'
-      })
+      reader.rendition = reader.book.renderTo(
+        'viewer',
+        this.isScrolled
+          ? {
+              width: this.readerWidth,
+              height: this.readerHeight * 0.8,
+              allowScriptedContent: this.allowScriptedContent,
+              spread: 'none',
+              manager: 'continuous',
+              flow: 'scrolled'
+            }
+          : {
+              width: this.readerWidth,
+              height: this.readerHeight * 0.8,
+              allowScriptedContent: this.allowScriptedContent,
+              spread: 'auto',
+              snap: true,
+              manager: 'continuous',
+              flow: 'paginated'
+            }
+      )
 
       // load saved progress
       reader.rendition.display(this.savedEbookLocation || reader.book.locations.start)

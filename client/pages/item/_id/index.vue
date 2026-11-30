@@ -435,7 +435,9 @@ export default {
       return this.userMediaProgress?.ebookLocation || null
     },
     description() {
-      return this.mediaMetadata.description || ''
+      const description = this.mediaMetadata.description || ''
+      // Captured articles end their description with "Source: <url>" (OPF descriptions are plain text) - make it a link
+      return description.replace(/(^|\n|>)Source: (https?:\/\/[^\s<"']+)/, (m, pre, url) => `${pre}Source: <a href="${url}" target="_blank" rel="noopener noreferrer" class="underline">${url}</a>`)
     },
     userMediaProgress() {
       return this.$store.getters['user/getUserMediaProgress'](this.libraryItemId)

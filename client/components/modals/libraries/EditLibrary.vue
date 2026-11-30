@@ -66,6 +66,11 @@ export default {
         {
           value: 'podcast',
           text: this.$strings.LabelPodcasts
+        },
+        // Articles libraries are book libraries with settings.articlesLibrary on
+        {
+          value: 'articles',
+          text: this.$strings.LabelArticles
         }
       ]
     },
@@ -100,7 +105,8 @@ export default {
         provider: this.provider,
         folders: this.folders,
         icon: this.icon,
-        mediaType: this.mediaType
+        mediaType: this.mediaType === 'articles' ? 'book' : this.mediaType,
+        settings: this.mediaType === 'podcast' ? {} : { articlesLibrary: this.mediaType === 'articles' }
       }
     },
     formUpdated() {
@@ -149,7 +155,7 @@ export default {
       this.provider = this.library ? this.library.provider : 'google'
       this.folders = this.library ? this.library.folders.map((p) => ({ ...p })) : []
       this.icon = this.library ? this.library.icon : 'default'
-      this.mediaType = this.library ? this.library.mediaType : 'book'
+      this.mediaType = this.library ? (this.library.settings?.articlesLibrary ? 'articles' : this.library.mediaType) : 'book'
 
       this.showDirectoryPicker = false
     }
