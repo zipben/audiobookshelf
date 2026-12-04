@@ -130,7 +130,8 @@ export default {
           articlesLibrary: false,
           metadataPrecedence: ['folderStructure', 'audioMetatags', 'nfoFile', 'txtFiles', 'opfFile', 'absMetadata'],
           markAsFinishedPercentComplete: null,
-          markAsFinishedTimeRemaining: 10
+          markAsFinishedTimeRemaining: 10,
+          description: ''
         }
       }
     },

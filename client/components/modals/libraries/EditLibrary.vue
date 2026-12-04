@@ -16,6 +16,10 @@
         </div>
       </div>
 
+      <div class="w-full px-1 py-1 mb-2">
+        <ui-textarea-with-label v-model="description" :label="$strings.LabelLibraryDescription" :rows="2" />
+      </div>
+
       <div class="folders-container overflow-y-auto w-full py-2 mb-2">
         <p class="px-1 text-sm font-semibold">{{ $strings.LabelFolders }}</p>
         <div v-for="(folder, index) in folders" :key="index" class="w-full flex items-center py-1 px-2">
@@ -53,7 +57,8 @@ export default {
       folders: [],
       showDirectoryPicker: false,
       newFolderPath: '',
-      mediaType: null
+      mediaType: null,
+      description: ''
     }
   },
   computed: {
@@ -82,6 +87,11 @@ export default {
       return this.$store.state.scanners.bookProviders
     }
   },
+  watch: {
+    description() {
+      this.formUpdated()
+    }
+  },
   methods: {
     checkBlurExpressionInput() {
       if (this.$refs.nameInput) {
@@ -106,7 +116,7 @@ export default {
         folders: this.folders,
         icon: this.icon,
         mediaType: this.mediaType === 'articles' ? 'book' : this.mediaType,
-        settings: this.mediaType === 'podcast' ? {} : { articlesLibrary: this.mediaType === 'articles' }
+        settings: this.mediaType === 'podcast' ? { description: this.description } : { articlesLibrary: this.mediaType === 'articles', description: this.description }
       }
     },
     formUpdated() {
@@ -156,6 +166,7 @@ export default {
       this.folders = this.library ? this.library.folders.map((p) => ({ ...p })) : []
       this.icon = this.library ? this.library.icon : 'default'
       this.mediaType = this.library ? (this.library.settings?.articlesLibrary ? 'articles' : this.library.mediaType) : 'book'
+      this.description = this.library?.settings?.description || ''
 
       this.showDirectoryPicker = false
     }

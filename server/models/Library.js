@@ -16,6 +16,7 @@ const Logger = require('../Logger')
  * @property {number} markAsFinishedPercentComplete Percent complete to mark as finished (0-100). If this is set it will be used over markAsFinishedTimeRemaining.
  * @property {boolean} discordNotificationsEnabled Send a Discord webhook notification when a new item is added to this library
  * @property {string} discordWebhookUrl Discord webhook URL that new item notifications for this library are posted to
+ * @property {string} description Optional text shown as a header on the library home page
  */
 
 class Library extends Model {
@@ -65,7 +66,8 @@ class Library extends Model {
         markAsFinishedPercentComplete: null,
         markAsFinishedTimeRemaining: 10,
         discordNotificationsEnabled: false,
-        discordWebhookUrl: ''
+        discordWebhookUrl: '',
+        description: ''
       }
     } else {
       return {
@@ -83,9 +85,15 @@ class Library extends Model {
         markAsFinishedPercentComplete: null,
         markAsFinishedTimeRemaining: 10,
         discordNotificationsEnabled: false,
-        discordWebhookUrl: ''
+        discordWebhookUrl: '',
+        description: ''
       }
     }
+  }
+
+  /** Max characters kept for settings.description */
+  static get maxDescriptionLength() {
+    return 2000
   }
 
   static get defaultMetadataPrecedence() {

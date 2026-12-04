@@ -494,6 +494,7 @@
   "LabelLibrary": "Library",
   "LabelLibraryFilterSublistEmpty": "No {0}",
   "LabelLibraryItem": "Library Item",
+  "LabelLibraryDescription": "Description (optional, shown at the top of the library home page)",
   "LabelLibraryName": "Library Name",
   "LabelLibrarySortByProgress": "Progress: Last Updated",
   "LabelLibrarySortByProgressFinished": "Progress: Finished",
