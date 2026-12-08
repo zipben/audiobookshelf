@@ -200,6 +200,8 @@ export default {
       try {
         // Wait for the local audio duration so Audible results are ranked by runtime (same as the Match tab)
         if (this.durationPromise) await this.durationPromise
+        // Wait for embedded EPUB title/author so the search doesn't use a junk filename
+        if (this.epubMetadataPromise) await this.epubMetadataPromise
         const searchQueryString = new URLSearchParams({
           title: this.itemData.title,
           author: this.itemData.author || '',
@@ -259,6 +261,44 @@ export default {
       const durations = await Promise.all(audioFiles.map((f) => this.readFileDuration(f)))
       this.audioDuration = durations.reduce((sum, d) => sum + d, 0)
     },
+    async readEpubMetadata() {
+      const epubFile = (this.item?.itemFiles || []).find((f) => f instanceof Blob && Path.extname(f.name || '').toLowerCase() === '.epub')
+      if (!epubFile) return
+      const initialTitle = this.itemData.title
+      const initialAuthor = this.itemData.author
+
+      let book = null
+      try {
+        const { default: ePub } = await import('epubjs')
+        const buffer = await epubFile.arrayBuffer()
+        book = ePub(buffer)
+        const metadata = await Promise.race([book.loaded.metadata, new Promise((resolve) => setTimeout(() => resolve(null), 10000))])
+        if (!metadata) return
+
+        const clean = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '')
+        const isJunk = (v) => !v || /^(unknown|untitled|anonymous)$/i.test(v)
+        const title = clean(metadata.title)
+        const author = clean(metadata.creator)
+
+        // Only replace values derived from the filename; an Author folder means the structure is intentional.
+        // Also skip if the user has already edited the fields.
+        if (initialAuthor || this.itemData.title !== initialTitle || this.itemData.author !== initialAuthor) return
+        if (!isJunk(title)) this.itemData.title = title
+        if (!isJunk(author)) this.itemData.author = author
+      } catch (error) {
+        console.warn('Failed to read EPUB metadata', error)
+      } finally {
+        // epubjs keeps unpacking resources after metadata resolves; destroying mid-open throws, so wait for it
+        if (book) {
+          const destroy = () => {
+            try {
+              book.destroy()
+            } catch (_) {}
+          }
+          book.opened.then(destroy, destroy)
+        }
+      }
+    },
     getData() {
       if (!this.itemData.title) {
         this.error = this.$strings.ErrorUploadLacksTitle
@@ -279,7 +319,10 @@ export default {
       this.itemData.title = this.item.title
       this.itemData.author = this.item.author
       this.itemData.series = this.item.series
-      if (!this.isPodcast) this.durationPromise = this.computeAudioDuration()
+      if (!this.isPodcast) {
+        this.durationPromise = this.computeAudioDuration()
+        this.epubMetadataPromise = this.readEpubMetadata()
+      }
     }
   }
 }
