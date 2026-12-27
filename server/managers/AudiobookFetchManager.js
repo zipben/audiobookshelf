@@ -1,4 +1,5 @@
 const Path = require('path')
+const axios = require('axios')
 const { Op, DataTypes } = require('sequelize')
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
@@ -179,6 +180,17 @@ function detectLanguage(name, bookTitle) {
   return 'en'
 }
 
+/**
+ * Read the categories and language off an AudioBook Bay upload page
+ * (Category: <a rel="category tag">History</a>, ... Language: <span itemprop='inLanguage'>English</span>)
+ */
+function parseAbbPage(html) {
+  const decode = (t) => t.replace(/&amp;/g, '&').replace(/&#0?39;|&rsquo;/g, "'").replace(/&nbsp;/g, ' ').trim()
+  const genres = [...new Set([...html.matchAll(/rel="category tag"[^>]*>([^<]+)</g)].map((m) => decode(m[1])).filter(Boolean))]
+  const lang = html.match(/itemprop=['"]inLanguage['"][^>]*>([^<]+)</)
+  return { genres, language: lang ? decode(lang[1]) : null }
+}
+
 /** Guess whether an Audible edition is a dramatisation */
 function guessEditionType(edition) {
   const text = [edition.title, edition.subtitle, edition.publisher, edition.narrator].join(' ')
@@ -271,6 +283,7 @@ class AudiobookFetchManager {
       if (!columns.extras) await queryInterface.addColumn('audiobookRequests', 'extras', { type: DataTypes.JSON })
       const feedColumns = await queryInterface.describeTable('audiobookFeedItems').catch(() => null)
       if (feedColumns && !feedColumns.info) await queryInterface.addColumn('audiobookFeedItems', 'info', { type: DataTypes.JSON })
+      if (feedColumns && !feedColumns.genres) await queryInterface.addColumn('audiobookFeedItems', 'genres', { type: DataTypes.JSON })
     } catch (error) {
       Logger.error('[AudiobookFetchManager] Could not update the audiobookRequests table:', error.message)
     }
@@ -611,6 +624,7 @@ class AudiobookFetchManager {
       const cutoff = new Date(Date.now() - FEED_KEEP_DAYS * 24 * 3600 * 1000)
       await Database.audiobookFeedItemModel.destroy({ where: { publishedAt: { [Op.lt]: cutoff }, requestId: null } })
       await this.saveState({ feedCheckedAt: new Date().toISOString() })
+      await this.classifyFeed()
       await this.enrichFeed()
       if (added) {
         Logger.info(`[AudiobookFetchManager] Feed: ${added} new upload(s)`)
@@ -622,6 +636,44 @@ class AudiobookFetchManager {
       this.feedChecking = false
     }
     return added
+  }
+
+  /**
+   * The genre(s) an upload is filed under. A feed indexer with a fixed genre (config "genre",
+   * or its name for a last-resort indexer like TorrentDay) puts every upload in that one genre.
+   * AudioBook Bay uploads get the site's own categories and language from the upload page,
+   * which Jackett does not pass on. null = not classified yet (retried next check).
+   */
+  async classifyFeed(limit = 60) {
+    const indexers = Object.fromEntries(this.feedIndexers.map((i) => [i.id, i]))
+    const items = await Database.audiobookFeedItemModel.findAll({ where: { genres: null }, order: [['publishedAt', 'DESC']], limit })
+    let classified = 0
+    for (const item of items) {
+      const indexer = indexers[item.indexerId]
+      const fixed = indexer && (indexer.genre || (indexer.lastResort ? indexer.name : null))
+      if (fixed) {
+        await item.update({ genres: [fixed] })
+        classified++
+        continue
+      }
+      const pageUrl = item.key.slice(item.indexerId.length + 1)
+      if (item.indexerId !== 'audiobookbay' || !/^https?:\/\//.test(pageUrl)) {
+        await item.update({ genres: [] })
+        continue
+      }
+      try {
+        const { data } = await axios.get(pageUrl, { timeout: 30000, responseType: 'text', headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64)' } })
+        const { genres, language } = parseAbbPage(String(data))
+        const changes = { genres }
+        if (language) changes.language = /^english$/i.test(language) ? 'en' : 'other'
+        await item.update(changes)
+        classified++
+      } catch (error) {
+        Logger.debug(`[AudiobookFetchManager] Could not read ${pageUrl}: ${error.message}`)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000)) // be gentle with the site
+    }
+    if (classified) Logger.info(`[AudiobookFetchManager] Feed: filed ${classified} upload(s) under genres`)
   }
 
   /**

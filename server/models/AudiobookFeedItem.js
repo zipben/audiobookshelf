@@ -44,6 +44,8 @@ class AudiobookFeedItem extends Model {
     this.requestId
     /** @type {{asin, cover, description, narrator, duration}|{none:true}|null} Audible lookup; null = not looked up yet */
     this.info
+    /** @type {string[]|null} AudioBook Bay categories, or the indexer's fixed genre; null = not classified yet */
+    this.genres
     /** @type {Date} */
     this.createdAt
   }
@@ -85,7 +87,8 @@ class AudiobookFeedItem extends Model {
           defaultValue: false
         },
         requestId: DataTypes.UUID,
-        info: DataTypes.JSON
+        info: DataTypes.JSON,
+        genres: DataTypes.JSON
       },
       {
         sequelize,
@@ -113,6 +116,7 @@ class AudiobookFeedItem extends Model {
       dismissed: this.dismissed,
       requestId: this.requestId,
       info: this.info && !this.info.none ? this.info : null,
+      genres: this.genres || [],
       createdAt: this.createdAt
     }
   }

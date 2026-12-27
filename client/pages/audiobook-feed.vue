@@ -19,10 +19,15 @@
         <ui-checkbox v-model="showDismissed" label="Dismissed" checkbox-bg="bg" small @input="load" />
       </div>
 
+      <div v-if="genreCounts.length" class="flex flex-wrap gap-1.5 mb-3">
+        <button class="px-2 py-0.5 rounded-full text-xs border" :class="!activeGenres ? 'bg-white/20 border-white/40 text-white' : 'border-white/10 text-gray-400 hover:text-white'" @click="setGenres([])">All {{ items.length }}</button>
+        <button v-for="g in genreCounts" :key="g.name" class="px-2 py-0.5 rounded-full text-xs border" :class="genreClass(g)" @click="toggleGenre(g.name)">{{ g.name }} {{ g.count }}</button>
+      </div>
+
       <p v-if="!loading && hiddenOwned && !showOwned" class="text-xs text-gray-500 mb-2">{{ hiddenOwned }} upload{{ hiddenOwned === 1 ? '' : 's' }} of books you already own hidden.</p>
 
-      <div v-if="items.length" class="bg-primary/20 rounded-lg overflow-hidden">
-        <div v-for="item in items" :key="item.id" class="flex items-start px-3 py-3 border-b border-gray-600/50 last:border-b-0" :class="{ 'opacity-50': item.dismissed }">
+      <div v-if="shownItems.length" class="bg-primary/20 rounded-lg overflow-hidden">
+        <div v-for="item in shownItems" :key="item.id" class="flex items-start px-3 py-3 border-b border-gray-600/50 last:border-b-0" :class="{ 'opacity-50': item.dismissed }">
           <div class="w-16 h-16 shrink-0 mr-3 rounded overflow-hidden bg-white/5 flex items-center justify-center">
             <img v-if="item.info && item.info.cover" :src="item.info.cover" class="w-full h-full object-cover" loading="lazy" />
             <span v-else class="material-symbols text-3xl text-white/20">headphones</span>
@@ -41,6 +46,7 @@
               <span v-if="item.format">{{ item.format }}<span v-if="item.bitrate"> {{ item.bitrate }}</span> · </span>{{ size(item.size) }} · {{ item.seeders }} seeders · {{ ago(item.publishedAt) }}
               <span v-if="item.language !== 'en'"> · non-English?</span>
             </p>
+            <p v-if="rowGenres(item).length" class="text-xs text-gray-400 truncate">{{ rowGenres(item).join(' · ') }}</p>
             <p v-if="item.info && item.info.description" class="text-xs text-gray-400 mt-1 cursor-pointer" :style="expanded[item.id] ? '' : clampStyle" :title="expanded[item.id] ? '' : 'Click to read more'" @click="$set(expanded, item.id, !expanded[item.id])">{{ item.info.description }}</p>
           </div>
           <div class="shrink-0 flex items-center space-x-2 pl-3">
@@ -82,7 +88,8 @@ export default {
       editionModal: { show: false, book: null },
       expanded: {},
       clampStyle: 'display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;',
-      grabbingItem: null
+      grabbingItem: null,
+      selectedGenres: []
     }
   },
   computed: {
@@ -92,11 +99,48 @@ export default {
     userIsAdminOrUp() {
       return this.$store.getters['user/getIsAdminOrUp']
     },
+    lastResortGenres() {
+      return new Set(this.items.filter((i) => i.lastResort).map((i) => i.indexerName))
+    },
+    genreCounts() {
+      const counts = {}
+      for (const item of this.items) for (const g of item.genres || []) counts[g] = (counts[g] || 0) + 1
+      // Biggest first; last-resort indexers (TorrentDay) at the end
+      return Object.entries(counts)
+        .map(([name, count]) => ({ name, count, lastResort: this.lastResortGenres.has(name) }))
+        .sort((a, b) => a.lastResort - b.lastResort || b.count - a.count || a.name.localeCompare(b.name))
+    },
+    activeGenres() {
+      return this.selectedGenres.some((g) => this.genreCounts.some((c) => c.name === g))
+    },
+    shownItems() {
+      const present = new Set(this.genreCounts.map((g) => g.name))
+      const wanted = new Set(this.selectedGenres.filter((g) => present.has(g)))
+      if (!wanted.size) return this.items
+      return this.items.filter((i) => (i.genres || []).some((g) => wanted.has(g)))
+    },
     fetchLibraries() {
       return this.libraries.filter((l) => this.fetchLibraryIds.includes(l.id))
     }
   },
   methods: {
+    genreClass(g) {
+      const on = this.selectedGenres.includes(g.name)
+      if (g.lastResort) return on ? 'bg-orange-600/50 border-orange-400 text-orange-100' : 'border-orange-600/50 text-orange-300 hover:text-orange-100'
+      return on ? 'bg-white/20 border-white/40 text-white' : 'border-white/10 text-gray-400 hover:text-white'
+    },
+    toggleGenre(name) {
+      const set = new Set(this.selectedGenres)
+      set.has(name) ? set.delete(name) : set.add(name)
+      this.setGenres([...set])
+    },
+    setGenres(list) {
+      this.selectedGenres = list
+      localStorage.setItem('audiobookFeedGenres', JSON.stringify(list))
+    },
+    rowGenres(item) {
+      return (item.genres || []).filter((g) => g !== item.indexerName)
+    },
     size(bytes) {
       if (!bytes) return '?'
       const gb = bytes / 1024 ** 3
@@ -179,6 +223,11 @@ export default {
   },
   async mounted() {
     if (!this.userIsAdminOrUp) return this.$router.replace('/')
+    try {
+      this.selectedGenres = JSON.parse(localStorage.getItem('audiobookFeedGenres') || '[]')
+    } catch (error) {
+      this.selectedGenres = []
+    }
     const [config, libs] = await Promise.all([this.$axios.$get('/api/audiobook-fetch/config').catch(() => ({})), this.$axios.$get('/api/libraries').catch(() => ({}))])
     this.fetchLibraryIds = config.libraryIds || []
     this.libraries = libs.libraries || []
