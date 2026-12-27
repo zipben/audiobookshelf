@@ -1,6 +1,8 @@
 const Logger = require('../Logger')
 const Database = require('../Database')
+const { Op } = require('sequelize')
 const AudiobookFetchManager = require('../managers/AudiobookFetchManager')
+const WishlistController = require('./WishlistController')
 
 /**
  * @typedef RequestWithUser
@@ -220,6 +222,91 @@ class AudiobookFetchController {
       await AudiobookFetchManager.discardExtras(request)
       res.json({ request: request.toJSONForClient() })
     } catch (error) {
+      res.status(400).json({ error: error.message })
+    }
+  }
+
+  /**
+   * GET: /api/audiobook-fetch/feed?q=&showOwned=1&showForeign=1&showDismissed=1
+   * Newest uploads from the feed indexers, with an "already in a library" check
+   */
+  static async getFeed(req, res) {
+    const where = {}
+    if (req.query.showForeign !== '1') where.language = 'en'
+    if (req.query.showDismissed !== '1') where.dismissed = false
+    const q = (req.query.q || '').toString().trim()
+    if (q) where.name = { [Op.like]: `%${q}%` }
+    const rows = await Database.audiobookFeedItemModel.findAll({ where, order: [['publishedAt', 'DESC']], limit: 500 })
+    const items = rows.map((r) => r.toJSONForClient())
+    try {
+      const probes = items.map((i) => ({ title: i.bookTitle, author: i.author }))
+      await WishlistController.attachLibraryMatches(probes, req.user)
+      items.forEach((i, n) => (i.libraryMatches = probes[n].libraryMatches))
+    } catch (error) {
+      Logger.error('[AudiobookFetchController] Feed library match failed:', error)
+    }
+    const visible = req.query.showOwned === '1' ? items : items.filter((i) => !i.libraryMatches?.length)
+    res.json({
+      items: visible,
+      hiddenOwned: items.length - visible.length,
+      feedCheckedAt: AudiobookFetchManager.state.feedCheckedAt || null,
+      feedSeenAt: AudiobookFetchManager.state.feedSeenAt || null,
+      checking: AudiobookFetchManager.feedChecking
+    })
+  }
+
+  /**
+   * GET: /api/audiobook-fetch/feed/count
+   * New (English, not dismissed) uploads since the feed page was last opened
+   */
+  static async getFeedCount(req, res) {
+    const seenAt = AudiobookFetchManager.state.feedSeenAt
+    const where = { language: 'en', dismissed: false }
+    if (seenAt) where.createdAt = { [Op.gt]: new Date(seenAt) }
+    res.json({ count: await Database.audiobookFeedItemModel.count({ where }) })
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/feed/seen
+   */
+  static async markFeedSeen(req, res) {
+    await AudiobookFetchManager.saveState({ feedSeenAt: new Date().toISOString() })
+    res.json({ feedSeenAt: AudiobookFetchManager.state.feedSeenAt })
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/feed/check
+   * Check the feeds now (runs in the background; AudioBook Bay takes ~1 min)
+   */
+  static checkFeed(req, res) {
+    AudiobookFetchManager.checkFeed()
+    res.json({ checking: true })
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/feed/:id/dismiss  body: { dismissed: true|false }
+   */
+  static async dismissFeedItem(req, res) {
+    const item = await Database.audiobookFeedItemModel.findByPk(req.params.id)
+    if (!item) return res.status(404).json({ error: 'Not found' })
+    await item.update({ dismissed: req.body?.dismissed !== false })
+    res.json({ item: item.toJSONForClient() })
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/feed/:id/grab  body: { requestId }
+   * Grab this upload for a request whose edition was just chosen
+   */
+  static async grabFeedItem(req, res) {
+    const item = await Database.audiobookFeedItemModel.findByPk(req.params.id)
+    if (!item) return res.status(404).json({ error: 'Not found' })
+    const request = await Database.audiobookRequestModel.findByPk(req.body?.requestId)
+    if (!request) return res.status(404).json({ error: 'Request not found' })
+    try {
+      await AudiobookFetchManager.grabFeedItem(request, item)
+      res.json({ item: item.toJSONForClient(), request: request.toJSONForClient() })
+    } catch (error) {
+      Logger.error('[AudiobookFetchController] Feed grab failed:', error)
       res.status(400).json({ error: error.message })
     }
   }

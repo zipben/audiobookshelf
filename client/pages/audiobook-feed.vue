@@ -1,0 +1,180 @@
+<template>
+  <div id="page-wrapper" class="page p-6 overflow-y-auto relative" :class="streamLibraryItem ? 'streaming' : ''">
+    <div class="w-full max-w-4xl mx-auto">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <h1 class="text-2xl">New Audiobooks</h1>
+        <div class="flex items-center space-x-3 text-xs text-gray-400">
+          <span v-if="checking">Checking feeds...</span>
+          <span v-else-if="feedCheckedAt">Checked {{ ago(feedCheckedAt) }}</span>
+          <ui-btn small :loading="checking" @click="checkNow">Check now</ui-btn>
+        </div>
+      </div>
+
+      <div class="flex items-center flex-wrap gap-x-4 gap-y-2 my-4">
+        <div class="flex-grow min-w-48">
+          <ui-text-input v-model="query" placeholder="Filter..." @input="queueLoad" />
+        </div>
+        <ui-checkbox v-model="showOwned" label="Books I own" checkbox-bg="bg" small @input="load" />
+        <ui-checkbox v-model="showForeign" label="Non-English" checkbox-bg="bg" small @input="load" />
+        <ui-checkbox v-model="showDismissed" label="Dismissed" checkbox-bg="bg" small @input="load" />
+      </div>
+
+      <p v-if="!loading && hiddenOwned && !showOwned" class="text-xs text-gray-500 mb-2">{{ hiddenOwned }} upload{{ hiddenOwned === 1 ? '' : 's' }} of books you already own hidden.</p>
+
+      <div v-if="items.length" class="bg-primary/20 rounded-lg overflow-hidden">
+        <div v-for="item in items" :key="item.id" class="flex items-center px-3 py-2 border-b border-gray-600/50 last:border-b-0" :class="{ 'opacity-50': item.dismissed }">
+          <div class="flex-grow min-w-0">
+            <div class="flex items-center min-w-0">
+              <p class="text-sm font-medium text-white truncate" :title="item.name">{{ item.bookTitle }}</p>
+              <span v-if="isNew(item)" class="ml-2 shrink-0 px-1 rounded text-xxs bg-yellow-400/30 text-yellow-200">NEW</span>
+              <nuxt-link v-if="item.libraryMatches && item.libraryMatches.length" :to="`/item/${item.libraryMatches[0].libraryItemId}`" class="ml-1 shrink-0 flex items-center text-success hover:text-white" :title="'In library: ' + item.libraryMatches.map((m) => m.libraryName).join(', ')">
+                <span class="material-symbols text-base">check_circle</span>
+              </nuxt-link>
+            </div>
+            <p class="text-xs text-gray-300 truncate">{{ item.author || '' }}</p>
+            <p class="text-xs text-gray-500 truncate" :title="item.name">
+              <span class="px-1 rounded mr-1" :class="item.lastResort ? 'bg-orange-600/40 text-orange-200' : 'bg-white/10 text-gray-300'">{{ item.indexerName }}{{ item.lastResort ? ' · last resort' : '' }}</span>
+              <span v-if="item.format">{{ item.format }}<span v-if="item.bitrate"> {{ item.bitrate }}</span> · </span>{{ size(item.size) }} · {{ item.seeders }} seeders · {{ ago(item.publishedAt) }}
+              <span v-if="item.language !== 'en'"> · non-English?</span>
+            </p>
+          </div>
+          <div class="shrink-0 flex items-center space-x-2 pl-3">
+            <nuxt-link v-if="item.requestId" to="/wishlist" class="text-xs text-green-400 hover:underline">Grabbed</nuxt-link>
+            <ui-btn v-else small :color="item.lastResort ? 'bg-primary' : 'bg-success'" @click="startGrab(item)">Grab this</ui-btn>
+            <button class="text-gray-400 hover:text-white p-1" :title="item.dismissed ? 'Restore' : 'Dismiss'" @click="dismiss(item)">
+              <span class="material-symbols text-base">{{ item.dismissed ? 'undo' : 'close' }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!loading" class="text-center py-8 text-gray-400">
+        <span class="material-symbols text-5xl">inbox</span>
+        <p class="mt-2">Nothing here{{ feedCheckedAt ? '' : ' yet — the feeds are checked every 30 minutes' }}.</p>
+      </div>
+    </div>
+
+    <modals-wishlist-edition-modal v-model="editionModal.show" :book="editionModal.book" :libraries="fetchLibraries" :fetch-library-ids="fetchLibraryIds" @chosen="onEditionChosen" />
+  </div>
+</template>
+
+<script>
+export default {
+  data() {
+    return {
+      loading: false,
+      items: [],
+      hiddenOwned: 0,
+      query: '',
+      showOwned: false,
+      showForeign: false,
+      showDismissed: false,
+      feedCheckedAt: null,
+      seenAtOnOpen: null,
+      checking: false,
+      loadTimeout: null,
+      fetchLibraryIds: [],
+      libraries: [],
+      editionModal: { show: false, book: null },
+      grabbingItem: null
+    }
+  },
+  computed: {
+    streamLibraryItem() {
+      return this.$store.state.streamLibraryItem
+    },
+    userIsAdminOrUp() {
+      return this.$store.getters['user/getIsAdminOrUp']
+    },
+    fetchLibraries() {
+      return this.libraries.filter((l) => this.fetchLibraryIds.includes(l.id))
+    }
+  },
+  methods: {
+    size(bytes) {
+      if (!bytes) return '?'
+      const gb = bytes / 1024 ** 3
+      return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`
+    },
+    ago(date) {
+      const min = Math.round((Date.now() - new Date(date).getTime()) / 60000)
+      if (min < 60) return `${Math.max(min, 1)}m ago`
+      if (min < 48 * 60) return `${Math.round(min / 60)}h ago`
+      return `${Math.round(min / 1440)}d ago`
+    },
+    isNew(item) {
+      return this.seenAtOnOpen && new Date(item.createdAt) > new Date(this.seenAtOnOpen)
+    },
+    queueLoad() {
+      clearTimeout(this.loadTimeout)
+      this.loadTimeout = setTimeout(() => this.load(), 300)
+    },
+    async load() {
+      this.loading = true
+      try {
+        const params = { q: this.query || undefined, showOwned: this.showOwned ? 1 : undefined, showForeign: this.showForeign ? 1 : undefined, showDismissed: this.showDismissed ? 1 : undefined }
+        const data = await this.$axios.$get('/api/audiobook-fetch/feed', { params })
+        this.items = data.items || []
+        this.hiddenOwned = data.hiddenOwned || 0
+        this.feedCheckedAt = data.feedCheckedAt
+        this.checking = data.checking
+        if (this.seenAtOnOpen === null) this.seenAtOnOpen = data.feedSeenAt || ''
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Could not load the feed')
+      } finally {
+        this.loading = false
+      }
+    },
+    async checkNow() {
+      this.checking = true
+      await this.$axios.$post('/api/audiobook-fetch/feed/check').catch(() => {})
+      this.$toast.info('Checking feeds - AudioBook Bay can take a minute')
+    },
+    onFeedUpdated() {
+      this.checking = false
+      this.load()
+    },
+    async dismiss(item) {
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/feed/${item.id}/dismiss`, { dismissed: !item.dismissed })
+        if (data.item.dismissed && !this.showDismissed) this.items = this.items.filter((i) => i.id !== item.id)
+        else Object.assign(item, { dismissed: data.item.dismissed })
+      } catch (error) {
+        this.$toast.error('Could not dismiss')
+      }
+    },
+    startGrab(item) {
+      this.grabbingItem = item
+      this.editionModal = { show: true, book: { title: item.bookTitle, author: item.author || '' } }
+    },
+    async onEditionChosen({ request }) {
+      const item = this.grabbingItem
+      if (!item || !request) {
+        this.$toast.error('Choose a library with automatic fetching to grab')
+        return
+      }
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/feed/${item.id}/grab`, { requestId: request.id })
+        Object.assign(item, { requestId: data.item.requestId })
+        this.$toast.success(`Sent "${item.bookTitle}" to the seedbox`)
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Grab failed')
+      }
+    }
+  },
+  async mounted() {
+    if (!this.userIsAdminOrUp) return this.$router.replace('/')
+    const [config, libs] = await Promise.all([this.$axios.$get('/api/audiobook-fetch/config').catch(() => ({})), this.$axios.$get('/api/libraries').catch(() => ({}))])
+    this.fetchLibraryIds = config.libraryIds || []
+    this.libraries = libs.libraries || []
+    await this.load()
+    // Opening the page counts as seeing what's in it (the NEW tags stay for this visit)
+    await this.$axios.$post('/api/audiobook-fetch/feed/seen').catch(() => {})
+    this.$root.socket?.on('audiobook_feed_updated', this.onFeedUpdated)
+    this.$eventBus?.$emit('audiobook-feed-seen')
+  },
+  beforeDestroy() {
+    this.$root.socket?.off('audiobook_feed_updated', this.onFeedUpdated)
+    clearTimeout(this.loadTimeout)
+  }
+}
+</script>

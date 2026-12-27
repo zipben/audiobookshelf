@@ -28,6 +28,9 @@ const prober = require('../utils/prober')
  */
 
 const CONFIG_PATH = Path.join(global.ConfigPath || '/config', 'audiobook-fetch.json')
+const STATE_PATH = Path.join(global.ConfigPath || '/config', 'audiobook-fetch-state.json')
+const FEED_POLL_MS = 30 * 60 * 1000
+const FEED_KEEP_DAYS = 30
 const POLL_MS = 60 * 1000
 const SEARCH_CACHE_MS = 30 * 60 * 1000
 const ACTIVE = ['grabbed', 'downloading', 'syncing', 'importing']
@@ -119,6 +122,63 @@ function hashFromMagnet(magnet) {
   return m ? btihToHex(m[1]) : null
 }
 
+// Words that are (practically) never English titles vs. ones that need a second hint
+const FOREIGN_STRONG = new Set(['der', 'das', 'und', 'ein', 'eine', 'einer', 'vom', 'zum', 'zur', 'mit', 'nicht', 'ich', 'auf', 'ist', 'wie', 'les', 'et', 'une', 'dans', 'pour', 'avec', 'los', 'las', 'una', 'gli', 'della', 'che', 'het', 'een', 'och', 'att'])
+const FOREIGN_WEAK = new Set(['die', 'la', 'le', 'el', 'il', 'de', 'des', 'du', 'del', 'con', 'un', 'van', 'en', 'y', 'et'])
+const FOREIGN_TAG_RX = /\b(german|deutsch|h[oö]rbuch|french|fran[cç]ais|spanish|espa[nñ]ol|italian|italiano|dutch|nederlands|polish|polski|russian|portugu[eê]s|swedish|svenska)\b|[\[(](ger|deu|de|fr|fre|esp|spa|ita|nl|pl|ru|pt)[\])]/i
+const PERSON_STOP = new Set(['the', 'of', 'a', 'an', 'and', 'series', 'book', 'books', 'saga', 'collection', 'trilogy', 'vol', 'volume', 'part', 'complete', 'unabridged'])
+
+/**
+ * Release name -> { bookTitle, author, format, bitrate }
+ * nameFormat 'title-author': the indexer always posts "Title - Author [M4B] [128 Kbps]" (AudioBook Bay);
+ * otherwise guess, trying "Author - Title" first (TorrentDay)
+ */
+function parseReleaseName(name, nameFormat) {
+  const raw = name || ''
+  const format = (/\b(m4b|mp3|m4a|flac|aac|opus|ogg)\b/i.exec(raw) || [])[1]?.toUpperCase() || null
+  const bitrate = (/(\d{2,3})\s*kbps/i.exec(raw) || [])[1] ? `${/(\d{2,3})\s*kbps/i.exec(raw)[1]} Kbps` : null
+  let clean = raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((unabridged|abridged|retail|audiobook|\d{4})\)/gi, ' ')
+    .replace(/[-\s](m4b|mp3|m4a|flac)\s*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[-:\s]+$/, '')
+  const looksLikePerson = (s) => {
+    const words = s.trim().split(/\s+/)
+    if (words.length < 2 || words.length > 6 || /\d/.test(s)) return false
+    return words.every((w) => /^[A-Z][\p{L}'.-]*$/u.test(w) || /^[A-Z]\.?$/.test(w) || w === ',') && !words.some((w) => PERSON_STOP.has(w.toLowerCase()))
+  }
+  let bookTitle = clean
+  let author = null
+  const idx = clean.lastIndexOf(' - ')
+  if (idx > 0 && nameFormat === 'title-author') {
+    ;[bookTitle, author] = [clean.slice(0, idx).trim(), clean.slice(idx + 3).trim()]
+  } else if (idx > 0) {
+    const firstIdx = clean.indexOf(' - ')
+    const firstLeft = clean.slice(0, firstIdx).trim()
+    const right = clean.slice(idx + 3).trim()
+    if (looksLikePerson(firstLeft.split(',')[0])) [bookTitle, author] = [clean.slice(firstIdx + 3).trim(), firstLeft]
+    else if (looksLikePerson(right.split(',')[0])) [bookTitle, author] = [clean.slice(0, idx).trim(), right]
+  } else if (clean.includes(': ')) {
+    const [left, ...rest] = clean.split(': ')
+    if (looksLikePerson(left)) [bookTitle, author] = [rest.join(': '), left]
+  }
+  return { bookTitle: bookTitle || clean, author, format, bitrate }
+}
+
+/** 'other' when the title looks non-English */
+function detectLanguage(name, bookTitle) {
+  if (FOREIGN_TAG_RX.test(name || '')) return 'other'
+  if (/[\u0400-\u04ff\u0600-\u06ff\u3040-\u30ff\u4e00-\u9fff]/.test(name || '')) return 'other'
+  const words = (bookTitle || '').toLowerCase().normalize('NFC').split(/[^\p{L}']+/u).filter(Boolean)
+  const strong = words.filter((w) => FOREIGN_STRONG.has(w)).length
+  const weak = words.filter((w) => FOREIGN_WEAK.has(w)).length
+  const accents = /[äöüßñçàèéêòóìíõã]/i.test(bookTitle || '')
+  if (strong >= 1 || weak >= 2 || (weak >= 1 && accents)) return 'other'
+  return 'en'
+}
+
 /** Guess whether an Audible edition is a dramatisation */
 function guessEditionType(edition) {
   const text = [edition.title, edition.subtitle, edition.publisher, edition.narrator].join(' ')
@@ -189,6 +249,10 @@ class AudiobookFetchManager {
     this.searchCache = new Map()
     this.pollTimer = null
     this.polling = false
+    this.feedTimer = null
+    this.feedChecking = false
+    /** { feedSeenAt, feedCheckedAt } persisted in STATE_PATH */
+    this.state = {}
   }
 
   get enabled() {
@@ -216,6 +280,11 @@ class AudiobookFetchManager {
       this.config = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'))
       this.deluge = new DelugeClient(this.config.deluge.url, this.config.deluge.password)
       Logger.info(`[AudiobookFetchManager] Enabled for ${this.config.libraryIds.length} library(s), ${this.config.jackett.indexers.length} indexer(s)`)
+      this.state = (await fs.pathExists(STATE_PATH)) ? JSON.parse(await fs.readFile(STATE_PATH, 'utf8')) : {}
+      if (this.feedIndexers.length) {
+        this.feedTimer = setInterval(() => this.checkFeed(), FEED_POLL_MS)
+        setTimeout(() => this.checkFeed(), 60 * 1000)
+      }
       const active = await Database.audiobookRequestModel.count({ where: { status: ACTIVE } })
       const cleanup = await Database.audiobookRequestModel.count({ where: { cleanupPending: true } })
       if (active || cleanup) this.startPolling()
@@ -418,6 +487,14 @@ class AudiobookFetchManager {
     if (!cached || Date.now() - cached.at > SEARCH_CACHE_MS) throw new Error('Search results expired - search again')
     const release = cached.results.find((r) => r.key === key)
     if (!release) throw new Error('Release not found - search again')
+    return this.grabRelease(request, release)
+  }
+
+  /**
+   * Send a release to Deluge for this request.
+   * release: { title, integration, indexerId, label, magnetUrl, downloadUrl, infoHash, size, seeders }
+   */
+  async grabRelease(request, release) {
     if (ACTIVE.includes(request.status)) throw new Error('Something is already being fetched for this book')
 
     let magnet = release.magnetUrl || null
@@ -469,6 +546,98 @@ class AudiobookFetchManager {
     this.emitUpdate(request)
     this.startPolling()
     return request
+  }
+
+  //
+  // Feed of new uploads (AudioBook Bay, TorrentDay...)
+  //
+
+  get feedIndexers() {
+    return (this.config?.jackett?.indexers || []).filter((i) => i.feed)
+  }
+
+  async saveState(changes) {
+    this.state = { ...this.state, ...changes }
+    await fs.writeFile(STATE_PATH, JSON.stringify(this.state, null, 2)).catch((e) => Logger.warn(`[AudiobookFetchManager] Could not save state: ${e.message}`))
+  }
+
+  /** Pull the newest uploads from each feed indexer and store the ones not seen before */
+  async checkFeed() {
+    if (this.feedChecking || !this.enabled) return
+    this.feedChecking = true
+    let added = 0
+    try {
+      const { url, apiKey } = this.config.jackett
+      for (const indexer of this.feedIndexers) {
+        const integration = {
+          name: indexer.name,
+          url: `${url.replace(/\/$/, '')}/api/v2.0/indexers/${indexer.id}/results/torznab/api`,
+          apiKey,
+          categories: indexer.categories || []
+        }
+        let results = []
+        try {
+          ;({ results } = await JackettController.searchIntegration(integration, '', null, 120000))
+        } catch (error) {
+          Logger.warn(`[AudiobookFetchManager] Feed check of ${indexer.name} failed: ${error.message}`)
+          continue
+        }
+        const rows = results.map((r) => {
+          const hash = (r.infoHash || hashFromMagnet(r.magnetUrl) || '').toLowerCase()
+          const parsed = parseReleaseName(r.title, indexer.nameFormat)
+          return {
+            key: `${indexer.id}:${hash || r.guid || r.title}`,
+            indexerId: indexer.id,
+            indexerName: indexer.name,
+            lastResort: !!indexer.lastResort,
+            name: r.title,
+            ...parsed,
+            language: detectLanguage(r.title, parsed.bookTitle),
+            size: r.size || 0,
+            seeders: r.seeders || 0,
+            publishedAt: r.pubDate ? new Date(r.pubDate) : new Date(),
+            release: { magnetUrl: r.magnetUrl || null, downloadUrl: r.downloadUrl || null, infoHash: hash || null, label: indexer.label }
+          }
+        })
+        const existing = new Set((await Database.audiobookFeedItemModel.findAll({ where: { key: rows.map((r) => r.key) }, attributes: ['key'] })).map((r) => r.key))
+        const fresh = rows.filter((r) => !existing.has(r.key))
+        if (fresh.length) await Database.audiobookFeedItemModel.bulkCreate(fresh)
+        added += fresh.length
+      }
+      const cutoff = new Date(Date.now() - FEED_KEEP_DAYS * 24 * 3600 * 1000)
+      await Database.audiobookFeedItemModel.destroy({ where: { publishedAt: { [Op.lt]: cutoff }, requestId: null } })
+      await this.saveState({ feedCheckedAt: new Date().toISOString() })
+      if (added) {
+        Logger.info(`[AudiobookFetchManager] Feed: ${added} new upload(s)`)
+        SocketAuthority.adminEmitter('audiobook_feed_updated', { added })
+      }
+    } catch (error) {
+      Logger.error('[AudiobookFetchManager] Feed check failed:', error)
+    } finally {
+      this.feedChecking = false
+    }
+    return added
+  }
+
+  /**
+   * Grab a feed upload for a request (the edition was just chosen for it)
+   *
+   * @param {import('../models/AudiobookRequest')} request
+   * @param {import('../models/AudiobookFeedItem')} item
+   */
+  async grabFeedItem(request, item) {
+    await this.grabRelease(request, {
+      title: item.name,
+      integration: item.indexerName,
+      indexerId: item.indexerId,
+      label: item.release?.label,
+      magnetUrl: item.release?.magnetUrl,
+      downloadUrl: item.release?.downloadUrl,
+      infoHash: item.release?.infoHash,
+      size: item.size,
+      seeders: item.seeders
+    })
+    await item.update({ requestId: request.id })
   }
 
   //
@@ -962,3 +1131,5 @@ class AudiobookFetchManager {
 
 module.exports = new AudiobookFetchManager()
 module.exports.guessEditionType = guessEditionType
+module.exports.parseReleaseName = parseReleaseName
+module.exports.detectLanguage = detectLanguage

@@ -300,7 +300,7 @@ class JackettController {
    * @param {Array} categories 
    * @returns {Promise<Object>}
    */
-  static async searchIntegration(integration, query, categories) {
+  static async searchIntegration(integration, query, categories, timeoutMs = 30000) {
     // Build search URL following Torznab specification
     const searchParams = new URLSearchParams({
       t: 'search', // Use generic search function as per Torznab spec
@@ -322,7 +322,7 @@ class JackettController {
     Logger.info(`[JackettController] Searching integration "${integration.name}" at: ${searchUrl.replace(/apikey=[^&]+/, 'apikey=***')}`)
 
     const response = await axios.get(searchUrl, {
-      timeout: 30000,
+      timeout: timeoutMs,
       headers: {
         'User-Agent': 'Audiobookshelf'
       }

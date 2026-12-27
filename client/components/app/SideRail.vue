@@ -79,6 +79,17 @@
         </div>
       </nuxt-link>
 
+      <nuxt-link v-if="userIsAdminOrUp && feedEnabled" to="/audiobook-feed" class="w-full h-20 flex flex-col items-center justify-center text-white/80 border-b border-primary/70 hover:bg-primary cursor-pointer relative" :class="isFeedPage ? 'bg-primary/80' : 'bg-bg/60'">
+        <span class="material-symbols text-2xl">new_releases</span>
+
+        <p class="pt-1 text-center leading-4" style="font-size: 0.9rem">New Audio</p>
+
+        <div v-show="isFeedPage" class="h-full w-0.5 bg-yellow-400 absolute top-0 left-0" />
+        <div v-if="feedCount && !isFeedPage" class="absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-white/30 flex items-center justify-center">
+          <p class="text-xs font-mono pb-0.5">{{ feedCount > 99 ? '99+' : feedCount }}</p>
+        </div>
+      </nuxt-link>
+
       <nuxt-link v-if="isBookLibrary && userIsAdminOrUp" :to="`/library/${currentLibraryId}/stats`" class="w-full h-20 flex flex-col items-center justify-center text-white/80 border-b border-primary/70 hover:bg-primary cursor-pointer relative" :class="isStatsPage ? 'bg-primary/80' : 'bg-bg/60'">
         <span class="material-symbols text-2xl">&#xf190;</span>
 
@@ -129,7 +140,14 @@
 export default {
   data() {
     return {
-      showChangelogModal: false
+      showChangelogModal: false,
+      feedEnabled: false,
+      feedCount: 0
+    }
+  },
+  watch: {
+    '$route.name'() {
+      this.loadFeedCount()
     }
   },
   computed: {
@@ -188,6 +206,9 @@ export default {
     isPlaylistsPage() {
       return this.paramId === 'playlists'
     },
+    isFeedPage() {
+      return this.$route.name === 'audiobook-feed'
+    },
     isToReadPage() {
       return this.$route.name === 'to-read'
     },
@@ -232,9 +253,34 @@ export default {
   methods: {
     clickChangelog() {
       this.showChangelogModal = true
+    },
+    /** New uploads on the audiobook feed since the admin last opened it */
+    async loadFeedCount() {
+      if (!this.userIsAdminOrUp || !this.feedEnabled) return
+      try {
+        const data = await this.$axios.$get('/api/audiobook-fetch/feed/count')
+        this.feedCount = data.count || 0
+      } catch (error) {
+        this.feedCount = 0
+      }
     }
   },
-  mounted() {}
+  async mounted() {
+    if (!this.userIsAdminOrUp) return
+    try {
+      const config = await this.$axios.$get('/api/audiobook-fetch/config')
+      this.feedEnabled = !!config.canFetch
+    } catch (error) {
+      this.feedEnabled = false
+    }
+    this.loadFeedCount()
+    this.$root.socket?.on('audiobook_feed_updated', this.loadFeedCount)
+    this.$eventBus?.$on('audiobook-feed-seen', this.loadFeedCount)
+  },
+  beforeDestroy() {
+    this.$root.socket?.off('audiobook_feed_updated', this.loadFeedCount)
+    this.$eventBus?.$off('audiobook-feed-seen', this.loadFeedCount)
+  }
 }
 </script>
 
