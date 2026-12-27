@@ -404,9 +404,9 @@ class ApiRouter {
     // Audiobook fetching from the wish list (Admin only, see AudiobookFetchManager)
     //
     this.router.get('/audiobook-fetch/config', AudiobookFetchController.getConfig)
-    this.router.get('/audiobook-fetch/editions', AudiobookFetchController.middleware, AudiobookFetchController.searchEditions)
-    this.router.get('/audiobook-fetch/requests', AudiobookFetchController.middleware, AudiobookFetchController.getRequests)
-    this.router.post('/audiobook-fetch/requests', AudiobookFetchController.middleware, AudiobookFetchController.setEdition)
+    this.router.get('/audiobook-fetch/editions', AudiobookFetchController.configuredMiddleware, AudiobookFetchController.searchEditions)
+    this.router.get('/audiobook-fetch/requests', AudiobookFetchController.configuredMiddleware, AudiobookFetchController.getRequests)
+    this.router.post('/audiobook-fetch/requests', AudiobookFetchController.configuredMiddleware, AudiobookFetchController.setEdition)
     this.router.patch('/audiobook-fetch/requests/:id', AudiobookFetchController.middleware, AudiobookFetchController.updateRequest)
     this.router.post('/audiobook-fetch/requests/:id/search', AudiobookFetchController.middleware, AudiobookFetchController.searchReleases)
     this.router.post('/audiobook-fetch/requests/:id/grab', AudiobookFetchController.middleware, AudiobookFetchController.grab)

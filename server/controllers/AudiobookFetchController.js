@@ -12,10 +12,18 @@ const AudiobookFetchManager = require('../managers/AudiobookFetchManager')
 
 class AudiobookFetchController {
   /**
-   * Admin only, and only when /config/audiobook-fetch.json exists
+   * Admin only, and only when /config/audiobook-fetch.json exists (searching for and grabbing releases)
    */
   static middleware(req, res, next) {
     if (!req.user.isAdminOrUp) return res.sendStatus(403)
+    if (!AudiobookFetchManager.enabled) return res.status(404).json({ error: 'Audiobook fetching is not configured' })
+    next()
+  }
+
+  /**
+   * Any user (choosing an Audible edition when adding an audiobook to the wish list)
+   */
+  static configuredMiddleware(req, res, next) {
     if (!AudiobookFetchManager.enabled) return res.status(404).json({ error: 'Audiobook fetching is not configured' })
     next()
   }
@@ -30,12 +38,12 @@ class AudiobookFetchController {
 
   /**
    * GET: /api/audiobook-fetch/config
-   * Which libraries use editions + fetching. Not behind the middleware so the wish list
-   * page can ask without errors; returns enabled=false for non-admins.
+   * enabled: Audible editions can be chosen (any user); canFetch: releases can be searched/grabbed (admins).
+   * Not behind a middleware so the wish list page can always ask.
    */
   static getConfig(req, res) {
-    const enabled = AudiobookFetchManager.enabled && req.user.isAdminOrUp
-    res.json({ enabled, libraryIds: enabled ? AudiobookFetchManager.config.libraryIds : [] })
+    const enabled = AudiobookFetchManager.enabled
+    res.json({ enabled, canFetch: enabled && req.user.isAdminOrUp, libraryIds: enabled ? AudiobookFetchManager.config.libraryIds : [] })
   }
 
   /**
@@ -58,7 +66,12 @@ class AudiobookFetchController {
    * GET: /api/audiobook-fetch/requests
    */
   static async getRequests(req, res) {
-    const requests = await Database.audiobookRequestModel.findAll()
+    let where = {}
+    if (!req.user.isAdminOrUp) {
+      const ownItems = await Database.wishlistItemModel.findAll({ where: { userId: req.user.id }, attributes: ['id'] })
+      where = { wishlistItemId: ownItems.map((i) => i.id) }
+    }
+    const requests = await Database.audiobookRequestModel.findAll({ where })
     res.json({ requests: requests.map((r) => r.toJSONForClient()) })
   }
 
@@ -66,7 +79,8 @@ class AudiobookFetchController {
    * POST: /api/audiobook-fetch/requests
    * Choose the edition for a wish list item. Creates the wish list item when no
    * wishlistItemId is given; replaces the edition when the item already has one
-   * (only while nothing is being fetched).
+   * (only while nothing is being fetched). In a library without fetching the item is
+   * added with the edition's title/author/cover and no request.
    *
    * body: { wishlistItemId?, libraryId?, edition, editionType }
    */
@@ -79,15 +93,31 @@ class AudiobookFetchController {
     if (wishlistItemId) {
       wishlistItem = await Database.wishlistItemModel.findByPk(wishlistItemId)
       if (!wishlistItem) return res.status(404).json({ error: 'Wish list item not found' })
+      if (wishlistItem.userId !== req.user.id && !req.user.isAdminOrUp) return res.sendStatus(403)
     } else {
-      if (!AudiobookFetchManager.isFetchLibrary(libraryId)) return res.status(400).json({ error: 'Library is not set up for audiobook fetching' })
-      wishlistItem = await Database.wishlistItemModel.create({
-        userId: req.user.id,
-        libraryId,
-        title: edition.title,
-        author: edition.author || null,
-        coverPath: edition.cover || null
-      })
+      const library = libraryId ? await Database.libraryModel.findByPk(libraryId) : null
+      if (!library) return res.status(400).json({ error: 'Choose a library' })
+      if (!req.user.checkCanAccessLibrary(libraryId)) return res.status(403).json({ error: `Access denied to library "${library.name}"` })
+      wishlistItem = await Database.wishlistItemModel.findOne({ where: { userId: req.user.id, libraryId, title: edition.title } })
+      if (!wishlistItem) {
+        wishlistItem = await Database.wishlistItemModel.create({
+          userId: req.user.id,
+          libraryId,
+          title: edition.title,
+          author: edition.author || null,
+          coverPath: edition.cover || null
+        })
+      }
+    }
+
+    const include = [
+      { model: Database.libraryModel, as: 'library', attributes: ['id', 'name', 'mediaType', 'icon'] },
+      { model: Database.userModel, as: 'user', attributes: ['id', 'username', 'displayName'] }
+    ]
+    if (!AudiobookFetchManager.isFetchLibrary(wishlistItem.libraryId)) {
+      // No fetching here: a plain wish list entry is all there is
+      const plain = await Database.wishlistItemModel.findByPk(wishlistItem.id, { include })
+      return res.json({ wishlistItem: plain.toJSON(), request: null })
     }
 
     let request = await Database.audiobookRequestModel.findOne({ where: { wishlistItemId: wishlistItem.id } })
@@ -101,12 +131,7 @@ class AudiobookFetchController {
     // Keep the wish list row in step with the chosen edition
     await wishlistItem.update({ title: edition.title, author: edition.author || wishlistItem.author, coverPath: edition.cover || wishlistItem.coverPath })
 
-    const withLibrary = await Database.wishlistItemModel.findByPk(wishlistItem.id, {
-      include: [
-        { model: Database.libraryModel, as: 'library', attributes: ['id', 'name', 'mediaType', 'icon'] },
-        { model: Database.userModel, as: 'user', attributes: ['id', 'username', 'displayName'] }
-      ]
-    })
+    const withLibrary = await Database.wishlistItemModel.findByPk(wishlistItem.id, { include })
     Logger.info(`[AudiobookFetchController] ${req.user.username} chose ${editionType} edition ${edition.asin} for "${edition.title}"`)
     res.json({ wishlistItem: withLibrary.toJSON(), request: request.toJSONForClient() })
   }

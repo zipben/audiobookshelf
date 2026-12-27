@@ -1,52 +1,15 @@
 <template>
   <div id="page-wrapper" class="page p-6 overflow-y-auto relative" :class="streamLibraryItem ? 'streaming' : ''">
     <div class="w-full max-w-4xl mx-auto">
-      <h1 class="text-2xl">{{ $strings.HeaderWishList || 'Wish List' }}</h1>
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <h1 class="text-2xl">{{ $strings.HeaderWishList || 'Wish List' }}</h1>
+        <div class="flex items-center space-x-2">
+          <ui-btn v-if="fetchConfig.enabled" small @click="openAddAudiobook"><span class="flex items-center"><span class="material-symbols text-base mr-1">headphones</span>Add Audiobook</span></ui-btn>
+          <ui-btn small @click="showEbookModal = true"><span class="flex items-center"><span class="material-symbols text-base mr-1">menu_book</span>Add Ebook</span></ui-btn>
+        </div>
+      </div>
 
       <div class="my-4">
-        <!-- Google Books Search Bar -->
-        <div class="relative mb-6">
-          <div class="relative">
-            <input v-model="searchQuery" @input="onSearchInput" type="text" placeholder="Search Google Books to add to your wishlist..." class="w-full px-4 py-3 pr-12 bg-bg border border-gray-500 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:border-yellow-400 focus:ring-1 focus:ring-yellow-400" />
-            <span class="absolute right-3 top-1/2 transform -translate-y-1/2 material-symbols text-gray-400">search</span>
-          </div>
-
-          <!-- Search Results Dropdown -->
-          <div v-if="searchResults.length > 0" class="absolute z-50 w-full mt-1 bg-bg border border-gray-500 rounded-lg shadow-lg max-h-96 overflow-y-auto">
-            <div v-for="book in searchResults" :key="book.id" class="p-3 hover:bg-primary/20 border-b border-gray-600 last:border-b-0 flex items-center space-x-3">
-              <img :src="book.coverPath" :alt="book.title" class="w-12 h-16 object-cover rounded flex-shrink-0" @error="handleImageError" />
-              <div class="flex-1 min-w-0">
-                <h3 class="font-semibold text-white truncate">{{ book.title }}</h3>
-                <p class="text-sm text-gray-300 truncate">{{ book.authors }}</p>
-                <p v-if="book.publishedDate" class="text-xs text-gray-400">{{ book.publishedDate }}</p>
-              </div>
-              <div class="flex items-center space-x-2 flex-shrink-0">
-                <div v-if="libraries.length > 0" class="flex items-center space-x-1">
-                  <button
-                    v-for="(library, index) in libraries"
-                    :key="library.id"
-                    @click="onLibraryClick(book, library.id)"
-                    class="flex items-center space-x-1 px-2 py-1 rounded text-sm transition-colors"
-                    :class="[index % 5 === 0 ? 'bg-purple-500 hover:bg-purple-400' : '', index % 5 === 1 ? 'bg-blue-500 hover:bg-blue-400' : '', index % 5 === 2 ? 'bg-green-500 hover:bg-green-400' : '', index % 5 === 3 ? 'bg-yellow-500 hover:bg-yellow-400' : '', index % 5 === 4 ? 'bg-red-500 hover:bg-red-400' : '']"
-                  >
-                    <ui-library-icon :icon="library.icon" :size="5" />
-                    <span>{{ library.name }}</span>
-                  </button>
-                </div>
-                <div v-else class="px-3 py-1 bg-gray-600 text-gray-300 text-xs rounded-md">
-                  <span>No libraries available</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Loading indicator -->
-          <div v-if="searchLoading" class="absolute z-50 w-full mt-1 bg-bg border border-gray-500 rounded-lg shadow-lg p-4 text-center">
-            <span class="material-symbols animate-spin text-gray-400">hourglass_empty</span>
-            <p class="text-gray-400 mt-2">Searching Google Books...</p>
-          </div>
-        </div>
-
         <div v-if="wishlistItems.length" class="bg-primary/20 rounded-lg overflow-hidden">
           <table class="w-full table-fixed">
             <thead class="bg-primary/40">
@@ -81,7 +44,7 @@
                       <span v-if="fetchRequest(item).editionType === 'drama'" class="px-1 rounded bg-purple-600/40 text-purple-200 mr-1">Audio Drama</span>{{ editionSummary(fetchRequest(item)) }}
                     </p>
                   </template>
-                  <button v-else-if="isFetchLibrary(item.libraryId)" class="text-xs text-yellow-400 hover:text-yellow-300 mt-0.5" @click="openEditionModal(item)">Choose edition</button>
+                  <button v-else-if="isFetchLibrary(item.libraryId) && canEditItem(item)" class="text-xs text-yellow-400 hover:text-yellow-300 mt-0.5" @click="openEditionModal(item)">Choose edition</button>
                 </td>
                 <td class="px-2 py-3 w-28">
                   <p class="text-sm text-gray-300 truncate" :title="item.author || 'Unknown Author'">{{ item.author || 'Unknown Author' }}</p>
@@ -154,16 +117,16 @@
                 <td class="px-2 py-3 w-28">
                   <div class="flex items-center justify-center space-x-1 flex-shrink-0">
                     <template v-if="fetchRequest(item)">
-                      <button v-if="['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openReleasesModal(item)" class="text-yellow-400 hover:text-yellow-300 transition-colors p-1" title="Find releases">
+                      <button v-if="fetchConfig.canFetch && ['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openReleasesModal(item)" class="text-yellow-400 hover:text-yellow-300 transition-colors p-1" title="Find releases">
                         <span class="material-symbols text-sm">travel_explore</span>
                       </button>
-                      <button v-if="fetchRequest(item).status === 'failed' && fetchRequest(item).release" @click="retryFetch(item)" class="text-green-400 hover:text-green-300 transition-colors p-1" title="Retry">
+                      <button v-if="fetchConfig.canFetch && fetchRequest(item).status === 'failed' && fetchRequest(item).release" @click="retryFetch(item)" class="text-green-400 hover:text-green-300 transition-colors p-1" title="Retry">
                         <span class="material-symbols text-sm">refresh</span>
                       </button>
-                      <button v-if="['grabbed', 'downloading', 'syncing', 'failed'].includes(fetchRequest(item).status) && fetchRequest(item).release" @click="resetFetch(item)" class="text-orange-400 hover:text-orange-300 transition-colors p-1" title="Give up on this release (blocklist it) and search again">
+                      <button v-if="fetchConfig.canFetch && ['grabbed', 'downloading', 'syncing', 'failed'].includes(fetchRequest(item).status) && fetchRequest(item).release" @click="resetFetch(item)" class="text-orange-400 hover:text-orange-300 transition-colors p-1" title="Give up on this release (blocklist it) and search again">
                         <span class="material-symbols text-sm">block</span>
                       </button>
-                      <button v-if="['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openEditionModal(item)" class="text-gray-400 hover:text-gray-200 transition-colors p-1" title="Change edition">
+                      <button v-if="canEditItem(item) && ['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openEditionModal(item)" class="text-gray-400 hover:text-gray-200 transition-colors p-1" title="Change edition">
                         <span class="material-symbols text-sm">edit</span>
                       </button>
                     </template>
@@ -190,8 +153,9 @@
       </div>
     </div>
 
-    <modals-wishlist-edition-modal v-if="fetchConfig.enabled" v-model="editionModal.show" :book="editionModal.book" :library-id="editionModal.libraryId" :wishlist-item-id="editionModal.wishlistItemId" @chosen="onEditionChosen" />
-    <modals-wishlist-releases-modal v-if="fetchConfig.enabled" v-model="releasesModal.show" :request="releasesModal.request" @updated="onRequestUpdated" />
+    <modals-wishlist-edition-modal v-if="fetchConfig.enabled" v-model="editionModal.show" :book="editionModal.book" :wishlist-item-id="editionModal.wishlistItemId" :libraries="bookLibraries" :fetch-library-ids="fetchConfig.libraryIds" @chosen="onEditionChosen" />
+    <modals-wishlist-ebook-modal v-model="showEbookModal" :libraries="bookLibraries" @added="onEbookAdded" />
+    <modals-wishlist-releases-modal v-if="fetchConfig.canFetch" v-model="releasesModal.show" :request="releasesModal.request" @updated="onRequestUpdated" />
 
     <!-- Jackett Search Modal -->
     <modals-modal v-if="jackettEnabled" v-model="showJackettModal" name="jackett-search" :width="1200" :height="'unset'">
@@ -383,10 +347,6 @@ export default {
     return {
       loading: false,
       wishlistItems: [],
-      searchQuery: '',
-      searchResults: [],
-      searchLoading: false,
-      searchTimeout: null,
       // Jackett integration is disabled on the wishlist page.
       // Set to true to restore the torrent search button and modal.
       jackettEnabled: false,
@@ -416,9 +376,10 @@ export default {
       forceStartingDownloads: {},
       libraries: [],
       // Audiobook fetching (AudiobookFetchManager)
-      fetchConfig: { enabled: false, libraryIds: [] },
+      fetchConfig: { enabled: false, canFetch: false, libraryIds: [] },
       fetchRequests: {},
-      editionModal: { show: false, book: null, libraryId: null, wishlistItemId: null },
+      editionModal: { show: false, book: null, wishlistItemId: null },
+      showEbookModal: false,
       releasesModal: { show: false, request: null }
     }
   },
@@ -434,6 +395,10 @@ export default {
     },
     userIsAdminOrUp() {
       return this.$store.getters['user/getIsAdminOrUp']
+    },
+    /** Libraries a book can be wished into (no podcast or Articles libraries) */
+    bookLibraries() {
+      return this.libraries.filter((l) => l.mediaType === 'book' && !l.settings?.articlesLibrary)
     },
     sortedResults() {
       if (!this.jackettResults || !this.jackettResults.length) return []
@@ -511,7 +476,7 @@ export default {
         this.fetchConfig = await this.$axios.$get('/api/audiobook-fetch/config')
         if (this.fetchConfig.enabled) await this.loadFetchRequests()
       } catch (error) {
-        this.fetchConfig = { enabled: false, libraryIds: [] }
+        this.fetchConfig = { enabled: false, canFetch: false, libraryIds: [] }
       }
     },
     async loadFetchRequests() {
@@ -524,24 +489,27 @@ export default {
         console.error('Failed to load audiobook requests', error)
       }
     },
-    onLibraryClick(book, libraryId) {
-      if (this.isFetchLibrary(libraryId)) {
-        this.editionModal = { show: true, book: { title: book.title, author: book.authors }, libraryId, wishlistItemId: null }
-        this.searchResults = []
-      } else {
-        this.addBookFromSearch(book, libraryId)
-      }
+    canEditItem(item) {
+      return this.userIsAdminOrUp || item.userId === this.currentUserId
+    },
+    openAddAudiobook() {
+      this.editionModal = { show: true, book: null, wishlistItemId: null }
     },
     openEditionModal(item) {
-      this.editionModal = { show: true, book: { title: item.title, author: item.author }, libraryId: item.libraryId, wishlistItemId: item.id }
+      this.editionModal = { show: true, book: { title: item.title, author: item.author }, wishlistItemId: item.id }
+    },
+    onEbookAdded(items) {
+      for (const item of items) {
+        // POST /api/wishlist does not include the user; fill it in for the Added By column
+        if (!item.user && this.user) item.user = { id: this.user.id, username: this.user.username, displayName: this.user.displayName }
+        if (!this.wishlistItems.some((i) => i.id === item.id)) this.wishlistItems.unshift(item)
+      }
     },
     onEditionChosen({ wishlistItem, request }) {
       const index = this.wishlistItems.findIndex((i) => i.id === wishlistItem.id)
       if (index === -1) this.wishlistItems.unshift(wishlistItem)
       else this.$set(this.wishlistItems, index, { ...this.wishlistItems[index], ...wishlistItem })
       this.onRequestUpdated(request)
-      this.searchQuery = ''
-      this.searchResults = []
     },
     onRequestUpdated(request) {
       if (request) this.$set(this.fetchRequests, request.wishlistItemId, request)
@@ -597,93 +565,6 @@ export default {
         this.$toast.error('Failed to load wishlist items')
       } finally {
         this.loading = false
-      }
-    },
-    onSearchInput() {
-      // Clear previous timeout
-      if (this.searchTimeout) {
-        clearTimeout(this.searchTimeout)
-      }
-
-      // Clear results if search is empty
-      if (!this.searchQuery.trim()) {
-        this.searchResults = []
-        return
-      }
-
-      // Debounce search to avoid too many API calls
-      this.searchTimeout = setTimeout(() => {
-        this.searchGoogleBooks()
-      }, 500)
-    },
-    async searchGoogleBooks() {
-      if (!this.searchQuery.trim()) return
-
-      this.searchLoading = true
-      this.searchResults = []
-
-      try {
-        // Proxied through the server so the Google Books API key stays server-side
-        const data = await this.$axios.$get(`/api/wishlist/search?q=${encodeURIComponent(this.searchQuery)}&maxResults=8`)
-        this.searchResults = (data.results || []).map((result) => ({
-          ...result,
-          coverPath: result.coverPath || '/default-book-cover.jpg'
-        }))
-      } catch (error) {
-        // Surface the real reason instead of silently showing no results
-        const message = error.response?.data?.error || 'Error searching Google Books. Please try again.'
-        console.error('Error searching Google Books:', error)
-        this.$toast.error(message)
-      } finally {
-        this.searchLoading = false
-      }
-    },
-    handleLibrarySelection(book, event) {
-      const libraryId = event.target.value
-      if (libraryId) {
-        this.addBookFromSearch(book, libraryId)
-        event.target.value = '' // Reset dropdown
-      }
-    },
-    async addBookFromSearch(book, libraryId) {
-      try {
-        const response = await this.$axios.$post('/api/wishlist', {
-          title: book.title,
-          author: book.authors,
-          notes: '',
-          coverPath: book.coverPath,
-          publishedDate: book.publishedDate,
-          description: book.description,
-          isbn: book.isbn,
-          pageCount: book.pageCount,
-          categories: book.categories,
-          libraries: [libraryId]
-        })
-
-        if (response.wishlistItems && response.wishlistItems.length > 0) {
-          // Add the new items to the beginning of the list
-          response.wishlistItems.forEach((item) => {
-            this.wishlistItems.unshift(item)
-          })
-
-          const library = this.libraries.find((lib) => lib.id === libraryId)
-          const libraryName = library ? library.name : 'Unknown Library'
-
-          if (response.wishlistItems.length === 1) {
-            this.$toast.success(`"${book.title}" added to your wishlist in ${libraryName}!`)
-          } else {
-            this.$toast.success(`"${book.title}" added to your wishlist with ${response.wishlistItems.length} libraries!`)
-          }
-        } else {
-          this.$toast.success(response.message || 'Item already exists in wishlist')
-        }
-
-        // Clear search
-        this.searchQuery = ''
-        this.searchResults = []
-      } catch (error) {
-        console.error('Error adding book to wishlist:', error)
-        this.$toast.error(error.response?.data?.error || 'Failed to add book to wishlist')
       }
     },
     handleImageError(event) {
@@ -834,13 +715,6 @@ export default {
       const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
       const i = Math.floor(Math.log(bytes) / Math.log(k))
       return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-    },
-    handleClickOutside(event) {
-      // Close search results when clicking outside the search area
-      const searchContainer = event.target.closest('.relative')
-      if (!searchContainer || !searchContainer.querySelector('input[v-model="searchQuery"]')) {
-        this.searchResults = []
-      }
     },
     async loadDownloadClients() {
       if (!this.userIsAdminOrUp) return
@@ -1111,17 +985,11 @@ export default {
     if (this.userIsAdminOrUp) {
       this.startProgressMonitoring()
     }
-
-    // Add click outside handler to close search results
-    document.addEventListener('click', this.handleClickOutside)
   },
   beforeDestroy() {
     // Stop progress monitoring
     this.stopProgressMonitoring()
     this.$root.socket?.off('audiobook_request_updated', this.onRequestUpdated)
-
-    // Remove click outside handler
-    document.removeEventListener('click', this.handleClickOutside)
   }
 }
 </script> 
