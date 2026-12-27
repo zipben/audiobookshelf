@@ -412,6 +412,8 @@ class ApiRouter {
     this.router.post('/audiobook-fetch/requests/:id/grab', AudiobookFetchController.middleware, AudiobookFetchController.grab)
     this.router.post('/audiobook-fetch/requests/:id/retry', AudiobookFetchController.middleware, AudiobookFetchController.retry)
     this.router.post('/audiobook-fetch/requests/:id/reset', AudiobookFetchController.middleware, AudiobookFetchController.reset)
+    this.router.post('/audiobook-fetch/requests/:id/extras/import', AudiobookFetchController.middleware, AudiobookFetchController.importExtras)
+    this.router.post('/audiobook-fetch/requests/:id/extras/discard', AudiobookFetchController.middleware, AudiobookFetchController.discardExtras)
 
     //
     // Download Client Routes (Admin only)

@@ -195,6 +195,36 @@ class AudiobookFetchController {
   }
 
   /**
+   * POST: /api/audiobook-fetch/requests/:id/extras/import
+   * File the other books of a collection, each as its own book
+   */
+  static async importExtras(req, res) {
+    const request = await AudiobookFetchController.loadRequest(req, res)
+    if (!request) return
+    try {
+      const result = await AudiobookFetchManager.importExtras(request)
+      res.json({ request: request.toJSONForClient(), ...result })
+    } catch (error) {
+      Logger.error('[AudiobookFetchController] Import of extras failed:', error)
+      res.status(400).json({ error: error.message })
+    }
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/requests/:id/extras/discard
+   */
+  static async discardExtras(req, res) {
+    const request = await AudiobookFetchController.loadRequest(req, res)
+    if (!request) return
+    try {
+      await AudiobookFetchManager.discardExtras(request)
+      res.json({ request: request.toJSONForClient() })
+    } catch (error) {
+      res.status(400).json({ error: error.message })
+    }
+  }
+
+  /**
    * POST: /api/audiobook-fetch/requests/:id/reset
    * Blocklist the current release and go back to "wanted"
    */

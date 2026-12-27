@@ -1,5 +1,5 @@
 const Path = require('path')
-const { Op } = require('sequelize')
+const { Op, DataTypes } = require('sequelize')
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
 const Database = require('../Database')
@@ -10,6 +10,7 @@ const Scanner = require('../scanner/Scanner')
 const LibraryItemScanner = require('../scanner/LibraryItemScanner')
 const JackettController = require('../controllers/JackettController')
 const { sanitizeFilename } = require('../utils/fileUtils')
+const prober = require('../utils/prober')
 
 /**
  * "Sonarr for audiobooks", driven by the wish list.
@@ -52,6 +53,7 @@ function producerOf(text) {
   const hit = PRODUCERS.find(([, rx]) => rx.test(text || ''))
   return hit ? hit[0] : null
 }
+const COLLECTION_RX = /\bbooks?\s*\d{1,2}\s*(-|to|&|thru)\s*\d{1,2}\b|\bcollection\b|box ?set|\bomnibus\b|\btrilogy\b|\bquadrilogy\b|\bcomplete (series|saga)\b|\bseries\b|\b\d+ books\b/i
 const STOPWORDS = new Set(['the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'for', 'book', 'novel'])
 
 function normalize(str) {
@@ -198,6 +200,14 @@ class AudiobookFetchManager {
    */
   async init(apiRouter) {
     this.apiRouter = apiRouter
+    try {
+      // Columns added after the table was first created (sync() does not alter tables)
+      const queryInterface = Database.sequelize.getQueryInterface()
+      const columns = await queryInterface.describeTable('audiobookRequests')
+      if (!columns.extras) await queryInterface.addColumn('audiobookRequests', 'extras', { type: DataTypes.JSON })
+    } catch (error) {
+      Logger.error('[AudiobookFetchManager] Could not update the audiobookRequests table:', error.message)
+    }
     try {
       if (!(await fs.pathExists(CONFIG_PATH))) {
         Logger.info(`[AudiobookFetchManager] No ${CONFIG_PATH} - audiobook fetching disabled`)
@@ -360,6 +370,10 @@ class AudiobookFetchManager {
     } else if (isDramaName) {
       add(-10, 'Mentions BBC (may be a dramatisation)')
     }
+
+    // Collections: fine as a last resort, but a single-book release should win
+    const editionText = [edition.title, edition.subtitle].join(' ')
+    if (COLLECTION_RX.test(name) && !COLLECTION_RX.test(editionText)) add(-20, 'Looks like a collection of several books')
 
     // Abridged
     if (/\babridged\b/i.test(name) && !/unabridged/i.test(name) && !edition.abridged) add(-30, 'Abridged')
@@ -587,10 +601,12 @@ class AudiobookFetchManager {
    * "J. R. R. Tolkien") instead of creating a near-duplicate next to it
    */
   async existingDir(parent, name) {
-    const key = normalize(name).replace(/ /g, '')
+    // "Dune" and "Dune Series" are the same series folder
+    const keyOf = (n) => normalize(n).replace(/\b(series|saga|chronicles|cycle|sequence)\b/g, '').replace(/ /g, '') || normalize(n).replace(/ /g, '')
+    const key = keyOf(name)
     if (await fs.pathExists(parent)) {
       for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
-        if (entry.isDirectory() && normalize(entry.name).replace(/ /g, '') === key) return Path.join(parent, entry.name)
+        if (entry.isDirectory() && keyOf(entry.name) === key) return Path.join(parent, entry.name)
       }
     }
     return Path.join(parent, name)
@@ -607,6 +623,135 @@ class AudiobookFetchManager {
   }
 
   /**
+   * Split a release into books ("units"). A torrent can be one book (chapters, disc folders)
+   * or a collection: one folder per book, or one whole-book file (m4b, long mp3) per book.
+   *
+   * @param {string[]} audio absolute paths of the audio files
+   * @param {string} sourceRoot
+   * @returns {{name:string, root:string, files:string[]}[]}
+   */
+  splitUnits(audio, sourceRoot) {
+    const isDisc = (name) => /(?:^|[^a-z])(?:cd|dis[ck])\s*\d{1,3}(?![0-9])/i.test(name)
+    const groups = new Map()
+    for (const file of audio) {
+      const parts = Path.relative(sourceRoot, file).split(Path.sep)
+      const key = parts.length > 1 ? parts[0] : ''
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(file)
+    }
+    const bookDirs = [...groups.keys()].filter((k) => k && !isDisc(k))
+    if (bookDirs.length >= 2) {
+      return [...groups.entries()].map(([key, files]) => ({ name: key || Path.basename(sourceRoot), root: key ? Path.join(sourceRoot, key) : sourceRoot, files }))
+    }
+    if (groups.size === 1 && audio.length >= 2) {
+      // Candidates only: measureUnits decides whether these files are whole books or chapters
+      return audio.map((file) => ({ name: Path.basename(file, Path.extname(file)), root: Path.dirname(file), files: [file], singleFile: true }))
+    }
+    return [{ name: Path.basename(sourceRoot), root: sourceRoot, files: audio }]
+  }
+
+  /** Audio length of each unit in minutes (ffprobe) */
+  async measureUnits(units) {
+    for (const unit of units) {
+      let seconds = 0
+      for (const file of unit.files) {
+        const data = await prober.probe(file)
+        if (!data?.error && data?.duration) seconds += data.duration
+      }
+      unit.durationMin = Math.round(seconds / 60)
+    }
+  }
+
+  /** "Dune 03 - Children of Dune" -> "Children of Dune"; "Book 2 - X" -> "X" */
+  unitTitle(name) {
+    const m = /^(?:.*?\b)?\d{1,3}\s*[-–.:)]\s+(.+)$/.exec(name)
+    return (m ? m[1] : name).trim()
+  }
+
+  /**
+   * Is this release a collection of books, and which unit is the wanted edition?
+   * Returns null for a single book.
+   */
+  async findCollection(units, edition) {
+    if (units.length < 2 || !edition.duration) return null
+    await this.measureUnits(units)
+    const total = units.reduce((sum, u) => sum + u.durationMin, 0)
+    if (total < edition.duration * 1.6) return null
+    // Several short files are chapters of one long book, not separate books
+    if (units[0].singleFile && !units.every((u) => /\.(m4b|m4a)$/i.test(u.files[0]) || u.durationMin >= 90)) return null
+
+    const wanted = new Set(tokens(mainTitle(edition.title)))
+    let best = null
+    for (const unit of units) {
+      const have = new Set(tokens(this.unitTitle(unit.name)))
+      const shared = [...wanted].filter((t) => have.has(t)).length
+      const jaccard = shared / new Set([...wanted, ...have]).size || 0
+      const durationOff = Math.abs(unit.durationMin - edition.duration) / edition.duration
+      const score = jaccard * 2 - durationOff
+      if (jaccard >= 0.5 && durationOff <= 0.6 && (!best || score > best.score)) best = { unit, score }
+    }
+    return { chosen: best?.unit || null, units, total }
+  }
+
+  /**
+   * Move one book's files into dest. Disc folders ("The Lord of the Rings Disc 3", "CD1") become
+   * "Disc N", which Bookfire's scanner orders by number; other nesting is flattened with the folder
+   * names as a filename prefix.
+   */
+  async moveUnit(files, unitRoot, dest, libraryRoot) {
+    const plan = files.map((file) => {
+      const parts = Path.relative(unitRoot, file).split(Path.sep)
+      const base = parts[parts.length - 1]
+      if (parts.length === 1) return { file, rel: base }
+      const dirs = parts.slice(0, -1)
+      const disc = dirs.length === 1 && /(?:^|[^a-z])(?:cd|dis[ck])\s*(\d{1,3})(?![0-9])/i.exec(dirs[0])
+      if (disc) return { file, rel: Path.join(`Disc ${Number(disc[1])}`, base) }
+      return { file, rel: `${dirs.join(' - ')} - ${base}` }
+    })
+    Watcher.addIgnoreDir(dest)
+    try {
+      for (const { file, rel } of plan) {
+        const target = Path.join(dest, ...rel.split(Path.sep).map((part) => sanitizeFilename(part)))
+        await fs.ensureDir(Path.dirname(target))
+        if (!(await fs.pathExists(target)) && (await fs.pathExists(file))) await fs.move(file, target)
+      }
+      await this.fixOwnership(dest, libraryRoot)
+    } finally {
+      Watcher.removeIgnoreDir(dest)
+    }
+  }
+
+  /**
+   * Scan a filed folder as a new book (unless an earlier attempt already did) and match it.
+   * matchData = exact Audible edition; without it, match by title on Audible.
+   */
+  async scanAndMatch(dest, library, folder, matchData, fallbackTitle) {
+    let libraryItem = await Database.libraryItemModel.findOne({ where: { path: dest } })
+    if (!libraryItem) libraryItem = await LibraryItemScanner.scanPotentialNewLibraryItem(dest, library, folder, false)
+    if (!libraryItem) throw new Error(`Bookfire did not recognise ${Path.basename(dest)} as a book`)
+    const expanded = await Database.libraryItemModel.getExpandedById(libraryItem.id)
+    const options = { provider: 'audible', overrideCover: true, overrideDetails: true }
+    if (matchData) options.matchData = matchData
+    else options.title = fallbackTitle
+    const match = await Scanner.quickMatchLibraryItem(this.apiRouter, expanded, options)
+    if (match?.warning) Logger.warn(`[AudiobookFetchManager] Match warning for "${Path.basename(dest)}": ${match.warning}`)
+    await this.removeFolderSeries(libraryItem.id, 'Audio Dramas')
+    return libraryItem
+  }
+
+  async libraryFor(request) {
+    const wishlistItem = request.wishlistItem || (await request.getWishlistItem())
+    const library = await Database.libraryModel.findByIdWithFolders(wishlistItem.libraryId)
+    const folder = library?.libraryFolders?.[0]
+    if (!folder) throw new Error('Wish list library has no folder')
+    return { library, folder }
+  }
+
+  async uniqueDest(dest, suffix) {
+    return (await fs.pathExists(dest)) ? `${dest} (${suffix || Date.now()})` : dest
+  }
+
+  /**
    * @param {import('../models/AudiobookRequest')} request
    */
   async importRequest(request) {
@@ -615,6 +760,7 @@ class AudiobookFetchManager {
     this.importing.add(request.id)
     try {
       await this.setStatus(request, 'importing', 'Filing into the library')
+      const edition = request.edition || {}
       const source = Path.join(this.config.stagingPath, request.torrentName)
       const stat = await fs.stat(source)
       const files = stat.isDirectory() ? await this.walk(source) : [source]
@@ -626,67 +772,105 @@ class AudiobookFetchManager {
         const what = archives.length ? `only archives (${archives.map((f) => Path.basename(f)).slice(0, 3).join(', ')})` : `no audio files (${files.length} other files)`
         throw new Error(`Release has ${what}`)
       }
-      const keep = [...audio, ...files.filter((f) => KEEP_EXT.has(Path.extname(f).toLowerCase()))]
+      const extrasFiles = files.filter((f) => KEEP_EXT.has(Path.extname(f).toLowerCase()))
 
-      // Disc folders ("The Lord of the Rings Disc 3", "CD1") become "Disc N", which Bookfire's scanner
-      // orders by number; any other nesting is flattened with the folder names as a filename prefix
-      const plan = keep.map((file) => {
-        const rel = Path.relative(sourceRoot, file)
-        const parts = rel.split(Path.sep)
-        const base = parts[parts.length - 1]
-        if (parts.length === 1) return { file, rel: base }
-        const dirs = parts.slice(0, -1)
-        const disc = dirs.length === 1 && /(?:^|[^a-z])(?:cd|dis[ck])\s*(\d{1,3})(?![0-9])/i.exec(dirs[0])
-        if (disc) return { file, rel: Path.join(`Disc ${Number(disc[1])}`, base) }
-        return { file, rel: `${dirs.join(' - ')} - ${base}` }
-      })
-
-      const library = await Database.libraryModel.findByIdWithFolders(request.wishlistItem?.libraryId || (await request.getWishlistItem()).libraryId)
-      const folder = library?.libraryFolders?.[0]
-      if (!folder) throw new Error('Wish list library has no folder')
-
-      let dest = request.importedPath || (await this.buildDestination(folder.path, request))
-      if (!request.importedPath && (await fs.pathExists(dest))) dest = `${dest} (${request.asin || Date.now()})`
-      await request.update({ importedPath: dest })
-
-      Watcher.addIgnoreDir(dest)
-      try {
-        for (const { file, rel } of plan) {
-          const target = Path.join(dest, ...rel.split(Path.sep).map((part) => sanitizeFilename(part)))
-          await fs.ensureDir(Path.dirname(target))
-          if (!(await fs.pathExists(target))) await fs.move(file, target)
+      // One book, or a collection holding the wanted book plus others?
+      let unitFiles = [...audio, ...extrasFiles]
+      let unitRoot = sourceRoot
+      let extras = []
+      const collection = await this.findCollection(this.splitUnits(audio, sourceRoot), edition)
+      if (collection) {
+        if (!collection.chosen) {
+          const names = collection.units.map((u) => this.unitTitle(u.name)).slice(0, 6).join(', ')
+          throw new Error(`This torrent holds ${collection.units.length} books (${names}) and none clearly matches "${mainTitle(edition.title)}" (${formatRuntime(edition.duration)})`)
         }
-        await this.fixOwnership(dest, folder.path)
-      } finally {
-        Watcher.removeIgnoreDir(dest)
+        const chosen = collection.chosen
+        unitRoot = chosen.singleFile ? Path.dirname(chosen.files[0]) : chosen.root
+        unitFiles = chosen.singleFile ? chosen.files : [...chosen.files, ...extrasFiles.filter((f) => f.startsWith(chosen.root + Path.sep))]
+        extras = collection.units
+          .filter((u) => u !== chosen)
+          .map((u) => ({
+            name: u.name,
+            title: this.unitTitle(u.name),
+            durationMin: u.durationMin,
+            root: Path.relative(this.config.stagingPath, u.singleFile ? Path.dirname(u.files[0]) : u.root),
+            files: [...u.files, ...(u.singleFile ? [] : extrasFiles.filter((f) => f.startsWith(u.root + Path.sep)))].map((f) => Path.relative(this.config.stagingPath, f))
+          }))
+        Logger.info(`[AudiobookFetchManager] "${request.torrentName}" is a collection of ${collection.units.length} books (${formatRuntime(collection.total)}); filing "${chosen.name}", ${extras.length} left for review`)
       }
 
-      // Scan as a new item (unless an earlier interrupted attempt already did), then match the exact edition
-      let libraryItem = await Database.libraryItemModel.findOne({ where: { path: dest } })
-      if (!libraryItem) libraryItem = await LibraryItemScanner.scanPotentialNewLibraryItem(dest, library, folder, false)
-      if (!libraryItem) throw new Error('Bookfire did not recognise the folder as a book')
-      const expanded = await Database.libraryItemModel.getExpandedById(libraryItem.id)
-      const match = await Scanner.quickMatchLibraryItem(this.apiRouter, expanded, { provider: 'audible', matchData: request.edition, overrideCover: true, overrideDetails: true })
-      if (match?.warning) Logger.warn(`[AudiobookFetchManager] Match warning for "${request.edition?.title}": ${match.warning}`)
-      await this.removeFolderSeries(libraryItem.id, 'Audio Dramas')
+      const { library, folder } = await this.libraryFor(request)
+      const dest = request.importedPath || (await this.uniqueDest(await this.buildDestination(folder.path, request), request.asin))
+      await request.update({ importedPath: dest })
+      await this.moveUnit(unitFiles, unitRoot, dest, folder.path)
+      const libraryItem = await this.scanAndMatch(dest, library, folder, edition)
 
-      // Leftovers in staging (nfo, txt, sample files...) are not needed any more
-      if (await fs.pathExists(source)) await fs.remove(source)
+      // Staging leftovers (nfo, samples...) go unless other books from this torrent still wait there
+      if (!extras.length && (await fs.pathExists(source))) await fs.remove(source)
 
       // Seedbox: public releases stop at ratio 0 and can go now; TorrentDay seeds to its ratio first
       let cleanupPending = false
       if (request.release?.label === 'torrentday-arr') cleanupPending = true
       else await this.deluge.call('core.remove_torrent', [request.torrentHash, true]).catch((e) => Logger.warn(`[AudiobookFetchManager] Could not remove torrent: ${e.message}`))
 
-      await request.update({ libraryItemId: libraryItem.id, cleanupPending })
-      await this.setStatus(request, 'done', `Filed in ${Path.relative(folder.path, dest)}`)
-      Logger.info(`[AudiobookFetchManager] Imported "${request.edition?.title}" into ${dest}`)
+      await request.update({ libraryItemId: libraryItem.id, cleanupPending, extras: extras.length ? extras : null })
+      const more = extras.length ? ` · ${extras.length} more book${extras.length === 1 ? '' : 's'} in this torrent` : ''
+      await this.setStatus(request, 'done', `Filed in ${Path.relative(folder.path, dest)}${more}`)
+      Logger.info(`[AudiobookFetchManager] Imported "${edition.title}" into ${dest}`)
     } catch (error) {
       Logger.error(`[AudiobookFetchManager] Import of "${request.edition?.title}" failed:`, error)
       await this.setStatus(request, 'failed', `Import failed: ${error.message}`)
     } finally {
       this.importing.delete(request.id)
     }
+  }
+
+  /**
+   * File the other books of a collection, each as its own book matched on Audible by its
+   * title and runtime (same ranking as the upload page).
+   *
+   * @param {import('../models/AudiobookRequest')} request
+   */
+  async importExtras(request) {
+    const extras = request.extras || []
+    if (!extras.length) throw new Error('No other books waiting from this torrent')
+    const { library, folder } = await this.libraryFor(request)
+    const author = (request.edition?.author || '').split(',')[0].trim()
+    const filed = []
+    const failed = []
+    for (const extra of extras) {
+      try {
+        const results = await BookFinder.search({ media: { duration: (extra.durationMin || 0) * 60 } }, 'audible', extra.title, author, null, null, { maxFuzzySearches: 2 })
+        const match = results?.[0] || null
+        const pseudo = { edition: match || { title: extra.title, author: request.edition?.author }, editionType: request.editionType }
+        const dest = await this.uniqueDest(await this.buildDestination(folder.path, pseudo), match?.asin)
+        const files = extra.files.map((f) => Path.join(this.config.stagingPath, f))
+        await this.moveUnit(files, Path.join(this.config.stagingPath, extra.root), dest, folder.path)
+        await this.scanAndMatch(dest, library, folder, match, extra.title)
+        filed.push(Path.relative(folder.path, dest))
+        Logger.info(`[AudiobookFetchManager] Filed collection extra "${extra.name}" as ${dest}${match ? ` (Audible ${match.asin})` : ' (no Audible match)'}`)
+      } catch (error) {
+        Logger.error(`[AudiobookFetchManager] Filing extra "${extra.name}" failed:`, error)
+        failed.push(extra)
+      }
+    }
+    if (!failed.length) await this.removeStagingSource(request)
+    await request.update({ extras: failed.length ? failed : null })
+    await this.setStatus(request, request.status, `${request.statusMessage.split(' · ')[0]} · filed ${filed.length} more book${filed.length === 1 ? '' : 's'}${failed.length ? `, ${failed.length} failed` : ''}`)
+    return { filed, failed: failed.map((f) => f.name) }
+  }
+
+  /** Drop the other books of a collection */
+  async discardExtras(request) {
+    await this.removeStagingSource(request)
+    await request.update({ extras: null })
+    await this.setStatus(request, request.status, `${request.statusMessage.split(' · ')[0]} · other books discarded`)
+  }
+
+  async removeStagingSource(request) {
+    if (!request.torrentName) return
+    const source = Path.join(this.config.stagingPath, request.torrentName)
+    if (await fs.pathExists(source)) await fs.remove(source)
   }
 
   /** Make imported files match the rest of the library (the container runs as root) */

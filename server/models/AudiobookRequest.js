@@ -43,6 +43,8 @@ class AudiobookRequest extends Model {
     this.libraryItemId
     /** @type {boolean} torrent still has to be removed from the seedbox once it stops seeding */
     this.cleanupPending
+    /** @type {{name:string, title:string, durationMin:number, root:string, files:string[]}[]|null} other books of a collection, waiting in staging */
+    this.extras
     /** @type {Date} */
     this.createdAt
     /** @type {Date} */
@@ -96,7 +98,8 @@ class AudiobookRequest extends Model {
         cleanupPending: {
           type: DataTypes.BOOLEAN,
           defaultValue: false
-        }
+        },
+        extras: DataTypes.JSON
       },
       {
         sequelize,
@@ -128,6 +131,7 @@ class AudiobookRequest extends Model {
       importedPath: this.importedPath,
       libraryItemId: this.libraryItemId,
       cleanupPending: this.cleanupPending,
+      extras: (this.extras || []).map((e) => ({ name: e.name, title: e.title, durationMin: e.durationMin })),
       updatedAt: this.updatedAt
     }
   }

@@ -77,6 +77,13 @@
                     </div>
                     <p v-if="fetchRequest(item).release && fetchRequest(item).status !== 'done'" class="text-xs text-gray-500 truncate mt-0.5" :title="fetchRequest(item).release.title">{{ fetchRequest(item).release.indexer }}: {{ fetchRequest(item).release.title }}</p>
                     <nuxt-link v-if="fetchRequest(item).libraryItemId" :to="`/item/${fetchRequest(item).libraryItemId}`" class="text-xs text-success hover:underline">Open in library</nuxt-link>
+                    <div v-if="fetchRequest(item).extras && fetchRequest(item).extras.length" class="mt-1 text-xs">
+                      <p class="text-yellow-300" :title="fetchRequest(item).extras.map((e) => e.title).join(', ')">{{ fetchRequest(item).extras.length }} more book{{ fetchRequest(item).extras.length === 1 ? '' : 's' }} in this torrent: {{ fetchRequest(item).extras.map((e) => e.title).join(', ') }}</p>
+                      <div v-if="fetchConfig.canFetch" class="flex space-x-2 mt-0.5">
+                        <button class="text-green-400 hover:text-green-300 disabled:opacity-50" :disabled="!!extrasBusy[item.id]" @click="importExtras(item)">{{ extrasBusy[item.id] === 'import' ? 'Importing...' : 'Import all' }}</button>
+                        <button class="text-red-400 hover:text-red-300 disabled:opacity-50" :disabled="!!extrasBusy[item.id]" @click="discardExtras(item)">Discard</button>
+                      </div>
+                    </div>
                   </div>
                   <div class="w-full">
                     <div v-if="getDownloadProgress(item.id) && getDownloadProgress(item.id).length > 0" class="space-y-1">
@@ -380,6 +387,7 @@ export default {
       fetchRequests: {},
       editionModal: { show: false, book: null, wishlistItemId: null },
       showEbookModal: false,
+      extrasBusy: {},
       releasesModal: { show: false, request: null }
     }
   },
@@ -523,6 +531,33 @@ export default {
         this.onRequestUpdated(data.request)
       } catch (error) {
         this.$toast.error(error.response?.data?.error || 'Retry failed')
+      }
+    },
+    async importExtras(item) {
+      const request = this.fetchRequest(item)
+      this.$set(this.extrasBusy, item.id, 'import')
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/requests/${request.id}/extras/import`, {}, { timeout: 600000 })
+        this.onRequestUpdated(data.request)
+        if (data.failed?.length) this.$toast.warning(`Filed ${data.filed.length}, ${data.failed.length} failed: ${data.failed.join(', ')}`)
+        else this.$toast.success(`Filed ${data.filed.length} more book${data.filed.length === 1 ? '' : 's'}`)
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Import failed')
+      } finally {
+        this.$delete(this.extrasBusy, item.id)
+      }
+    },
+    async discardExtras(item) {
+      const request = this.fetchRequest(item)
+      if (!confirm(`Delete the other ${request.extras.length} book(s) from staging?`)) return
+      this.$set(this.extrasBusy, item.id, 'discard')
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/requests/${request.id}/extras/discard`)
+        this.onRequestUpdated(data.request)
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Discard failed')
+      } finally {
+        this.$delete(this.extrasBusy, item.id)
       }
     },
     async resetFetch(item) {
