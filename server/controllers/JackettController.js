@@ -371,11 +371,13 @@ class JackettController {
       return items.map(item => {
         // Parse Torznab attributes
         const attributes = {}
+        const categories = [] // an item can carry several category attrs
         if (item['torznab:attr']) {
           const attrs = Array.isArray(item['torznab:attr']) ? item['torznab:attr'] : [item['torznab:attr']]
           attrs.forEach(attr => {
             if (attr.name && attr.value !== undefined) {
               attributes[attr.name] = attr.value
+              if (attr.name === 'category') categories.push(Number(attr.value))
             }
           })
         }
@@ -387,10 +389,11 @@ class JackettController {
           guid: item.guid || '',
           pubDate: item.pubDate || '',
           description: item.description || '',
-          size: parseInt(attributes.size) || 0,
+          size: parseInt(attributes.size) || parseInt(item.size) || 0, // Jackett sends <size> as an element
           seeders: parseInt(attributes.seeders) || 0,
           peers: parseInt(attributes.peers) || 0,
           category: attributes.category || '',
+          categories,
           downloadUrl: item.enclosure?.url || item.link || '',
           magnetUrl: attributes.magneturl || '',
           infoHash: attributes.infohash || '',

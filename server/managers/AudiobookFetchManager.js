@@ -1,0 +1,780 @@
+const Path = require('path')
+const { Op } = require('sequelize')
+const fs = require('../libs/fsExtra')
+const Logger = require('../Logger')
+const Database = require('../Database')
+const SocketAuthority = require('../SocketAuthority')
+const Watcher = require('../Watcher')
+const BookFinder = require('../finders/BookFinder')
+const Scanner = require('../scanner/Scanner')
+const LibraryItemScanner = require('../scanner/LibraryItemScanner')
+const JackettController = require('../controllers/JackettController')
+const { sanitizeFilename } = require('../utils/fileUtils')
+
+/**
+ * "Sonarr for audiobooks", driven by the wish list.
+ *
+ *   wanted ──(admin picks a release)──> grabbed ─> downloading ─> syncing ─> importing ─> done
+ *
+ * - wanted:      edition chosen (Audible ASIN), nothing grabbed yet
+ * - grabbed/downloading: torrent added to Deluge on the seedbox, polled for progress
+ * - syncing:     finished on the seedbox; waiting for seedbox-sync (FTP) to drop it in staging
+ * - importing:   files are moved into the library, scanned, then matched by the stored ASIN
+ * - done / failed
+ *
+ * Config lives in /config/audiobook-fetch.json (secrets: Jackett API key, Deluge password),
+ * so there is no settings UI.
+ */
+
+const CONFIG_PATH = Path.join(global.ConfigPath || '/config', 'audiobook-fetch.json')
+const POLL_MS = 60 * 1000
+const SEARCH_CACHE_MS = 30 * 60 * 1000
+const ACTIVE = ['grabbed', 'downloading', 'syncing', 'importing']
+
+const AUDIO_EXT = new Set(['.mp3', '.m4b', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.wma', '.wav', '.mp4', '.aiff'])
+const KEEP_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.cue', '.pdf'])
+const ARCHIVE_EXT = new Set(['.rar', '.zip', '.7z', '.tar', '.gz'])
+
+const DRAMA_RX = /graphic ?audio|(full|ensemble)[ -]?cast|drama(ti[sz]ed|ti[sz]ation)?s?\b|radio (play|drama|4|four)|audio ?drama|adaptation|\bbbc\b/i
+const DRAMA_STRONG_RX = /graphic ?audio|(full|ensemble)[ -]?cast|drama(ti[sz]ed|ti[sz]ation)?s?\b|radio (play|drama)|audio ?drama|adaptation/i
+const EBOOK_RX = /\b(epub|epup|mobi|azw3?|kindle|pdf|cbz|cbr|ebooks?)\b/i
+const VIDEO_RX = /\b(2160p|1080p|720p|480p|blu-?ray|brrip|bdrip|web-?dl|webrip|hdtv|dvdrip|x264|x265|h ?26[45]|hevc|xvid|yify|remux|s\d{1,2}e\d{1,2})\b/i
+const STRONG_AUDIO_RX = /\b(audio ?books?|unabridged|narrated|read by|m4b|mp3)\b/i
+const AUDIO_HINT_RX = /\b(mp3|m4b|m4a|flac|ogg|opus|audio ?books?|unabridged|narrated|read by|kbps)\b/i
+/** Known audio drama producers: [label, regex] */
+const PRODUCERS = [
+  ['BBC', /\bbbc\b/i],
+  ['Graphic Audio', /graphic ?audio/i],
+  ['NPR', /\bnpr\b|mind'?s eye/i],
+  ['Audible Original', /audible original/i]
+]
+function producerOf(text) {
+  const hit = PRODUCERS.find(([, rx]) => rx.test(text || ''))
+  return hit ? hit[0] : null
+}
+const STOPWORDS = new Set(['the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'for', 'book', 'novel'])
+
+function normalize(str) {
+  return (str || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+function tokens(str) {
+  return normalize(str)
+    .split(' ')
+    .filter((t) => t && !STOPWORDS.has(t))
+}
+
+/** Main title: drop subtitles and "(Dramatised)" style notes */
+function mainTitle(title) {
+  return (title || '').split(/:| - | \(|\[/)[0].trim() || title || ''
+}
+
+/** Last names of the credited authors (3+ letters), used to recognise the author in a release name */
+function authorLastNames(author) {
+  return (author || '')
+    .split(/,|&| and /)
+    .map((name) => tokens(name).pop())
+    .filter((t) => t && t.length >= 3)
+}
+
+function formatRuntime(min) {
+  if (!min) return ''
+  const h = Math.floor(min / 60)
+  const m = Math.round(min % 60)
+  return h ? `${h}h ${m}m` : `${m}m`
+}
+
+function formatSize(bytes) {
+  if (!bytes) return '?'
+  const gb = bytes / 1024 ** 3
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`
+}
+
+/** Base32 (32 chars) or hex (40 chars) btih -> lowercase hex */
+function btihToHex(btih) {
+  if (!btih) return null
+  if (/^[0-9a-f]{40}$/i.test(btih)) return btih.toLowerCase()
+  if (/^[a-z2-7]{32}$/i.test(btih)) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+    let bits = ''
+    for (const c of btih.toUpperCase()) bits += alphabet.indexOf(c).toString(2).padStart(5, '0')
+    let hex = ''
+    for (let i = 0; i + 4 <= bits.length; i += 4) hex += parseInt(bits.slice(i, i + 4), 2).toString(16)
+    return hex.slice(0, 40)
+  }
+  return null
+}
+
+function hashFromMagnet(magnet) {
+  const m = /xt=urn:btih:([a-z0-9]+)/i.exec(magnet || '')
+  return m ? btihToHex(m[1]) : null
+}
+
+/** Guess whether an Audible edition is a dramatisation */
+function guessEditionType(edition) {
+  const text = [edition.title, edition.subtitle, edition.publisher, edition.narrator].join(' ')
+  if (DRAMA_RX.test(text)) return 'drama'
+  const narrators = (edition.narrator || '').split(',').filter((n) => n.trim())
+  if (narrators.length >= 5) return 'drama'
+  return 'reading'
+}
+
+/**
+ * Minimal Deluge Web JSON-RPC client (cookie session, re-login on expiry)
+ */
+class DelugeClient {
+  constructor(url, password) {
+    this.url = url
+    this.password = password
+    this.cookie = null
+    this.id = 0
+  }
+
+  async rawCall(method, params) {
+    const res = await fetch(this.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(this.cookie ? { Cookie: this.cookie } : {}) },
+      body: JSON.stringify({ method, params, id: ++this.id }),
+      signal: AbortSignal.timeout(30000)
+    })
+    const setCookie = res.headers.get('set-cookie')
+    if (setCookie) this.cookie = setCookie.split(';')[0]
+    if (!res.ok) throw new Error(`Deluge HTTP ${res.status}`)
+    return res.json()
+  }
+
+  async login() {
+    this.cookie = null
+    const res = await this.rawCall('auth.login', [this.password])
+    if (!res.result) throw new Error('Deluge login failed')
+    const connected = await this.rawCall('web.connected', [])
+    if (!connected.result) {
+      const hosts = await this.rawCall('web.get_hosts', [])
+      const hostId = hosts.result?.[0]?.[0]
+      if (!hostId) throw new Error('Deluge web UI has no daemon to connect to')
+      await this.rawCall('web.connect', [hostId])
+    }
+  }
+
+  async call(method, params = []) {
+    if (!this.cookie) await this.login()
+    let res = await this.rawCall(method, params)
+    if (res.error && /not authenticated/i.test(res.error.message || '')) {
+      await this.login()
+      res = await this.rawCall(method, params)
+    }
+    if (res.error) throw new Error(`Deluge ${method}: ${res.error.message}`)
+    return res.result
+  }
+}
+
+class AudiobookFetchManager {
+  constructor() {
+    /** @type {Object|null} */
+    this.config = null
+    /** @type {DelugeClient|null} */
+    this.deluge = null
+    /** ApiRouter instance, needed by Scanner.quickMatchLibraryItem */
+    this.apiRouter = null
+    /** requestId -> { at, results } */
+    this.searchCache = new Map()
+    this.pollTimer = null
+    this.polling = false
+  }
+
+  get enabled() {
+    return !!this.config
+  }
+
+  /**
+   * @param {import('../routers/ApiRouter')} apiRouter
+   */
+  async init(apiRouter) {
+    this.apiRouter = apiRouter
+    try {
+      if (!(await fs.pathExists(CONFIG_PATH))) {
+        Logger.info(`[AudiobookFetchManager] No ${CONFIG_PATH} - audiobook fetching disabled`)
+        return
+      }
+      this.config = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'))
+      this.deluge = new DelugeClient(this.config.deluge.url, this.config.deluge.password)
+      Logger.info(`[AudiobookFetchManager] Enabled for ${this.config.libraryIds.length} library(s), ${this.config.jackett.indexers.length} indexer(s)`)
+      const active = await Database.audiobookRequestModel.count({ where: { status: ACTIVE } })
+      const cleanup = await Database.audiobookRequestModel.count({ where: { cleanupPending: true } })
+      if (active || cleanup) this.startPolling()
+    } catch (error) {
+      this.config = null
+      Logger.error(`[AudiobookFetchManager] Failed to load ${CONFIG_PATH}:`, error.message)
+    }
+  }
+
+  isFetchLibrary(libraryId) {
+    return this.enabled && this.config.libraryIds.includes(libraryId)
+  }
+
+  //
+  // Editions (Audible)
+  //
+
+  /**
+   * @param {string} title
+   * @param {string} author
+   * @returns {Promise<Object[]>} Audible results with a guessed editionType
+   */
+  async searchEditions(title, author) {
+    const results = (await BookFinder.audible.search(title, author || '', null, '', 15000)) || []
+    return results.map((edition) => ({ ...edition, guessedEditionType: guessEditionType(edition) }))
+  }
+
+  //
+  // Release search + scoring
+  //
+
+  /**
+   * @param {import('../models/AudiobookRequest')} request
+   */
+  async searchReleases(request) {
+    const edition = request.edition || {}
+    const title = mainTitle(edition.title)
+    const lastNames = authorLastNames(edition.author)
+    const queries = [`${title} ${lastNames[0] || ''}`.trim(), title]
+    // Drama releases are often named after the producer rather than the author
+    if (request.editionType === 'drama') queries.push(`${title} ${producerOf([edition.publisher, edition.title, edition.subtitle].join(' ')) || 'drama'}`)
+    const uniqueQueries = [...new Set(queries)]
+
+    const { url, apiKey, indexers } = this.config.jackett
+    const errors = []
+    const raw = []
+    await Promise.all(
+      indexers.map(async (indexer) => {
+        const integration = {
+          name: indexer.name,
+          url: `${url.replace(/\/$/, '')}/api/v2.0/indexers/${indexer.id}/results/torznab/api`,
+          apiKey,
+          categories: indexer.categories || []
+        }
+        for (const query of uniqueQueries) {
+          try {
+            const { results } = await JackettController.searchIntegration(integration, query)
+            results.forEach((r) => raw.push({ ...r, indexerId: indexer.id, label: indexer.label, lastResort: !!indexer.lastResort }))
+          } catch (error) {
+            errors.push(`${indexer.name}: ${error.message}`)
+          }
+        }
+      })
+    )
+
+    // Dedupe: same info hash, or same indexer + title + size
+    const seen = new Map()
+    for (const r of raw) {
+      const hash = (r.infoHash || hashFromMagnet(r.magnetUrl) || '').toLowerCase()
+      const key = hash || `${r.indexerId}|${r.title}|${r.size}`
+      if (!seen.has(key)) seen.set(key, { ...r, infoHash: hash })
+    }
+
+    const results = [...seen.values()].map((r, i) => ({ ...r, ...this.scoreRelease(request, r), key: String(i) }))
+    results.sort((a, b) => a.rejected - b.rejected || a.lastResort - b.lastResort || b.rawScore - a.rawScore || b.seeders - a.seeders)
+
+    this.searchCache.set(request.id, { at: Date.now(), results })
+    return {
+      results: results.map(({ key, title, indexer, integration, size, seeders, peers, pubDate, score, reasons, rejected, lastResort }) => ({
+        key,
+        title,
+        indexer: integration || indexer,
+        size,
+        seeders,
+        peers,
+        pubDate,
+        score,
+        reasons,
+        rejected,
+        lastResort
+      })),
+      errors: [...new Set(errors)],
+      queries: uniqueQueries
+    }
+  }
+
+  /**
+   * Score a release against the wanted edition. Hard problems reject it (still listed, collapsed);
+   * soft ones lower the score. Reasons are shown in the UI.
+   *
+   * @param {import('../models/AudiobookRequest')} request
+   * @param {Object} release Jackett result
+   * @returns {{score:number, reasons:{text:string, good:boolean}[], rejected:boolean}}
+   */
+  scoreRelease(request, release) {
+    const edition = request.edition || {}
+    const name = release.title || ''
+    const nameTokens = new Set(tokens(name))
+    const reasons = []
+    let score = 50
+    let rejected = false
+    const add = (delta, text) => {
+      score += delta
+      reasons.push({ text, good: delta >= 0 })
+    }
+    const reject = (text) => {
+      rejected = true
+      reasons.push({ text, good: false })
+    }
+
+    // Blocklist
+    const blocklist = request.blocklist || []
+    if ((release.infoHash && blocklist.includes(release.infoHash)) || blocklist.includes(name)) reject('Blocklisted (failed or rejected before)')
+
+    // Title words
+    const wanted = tokens(mainTitle(edition.title))
+    if (wanted.length) {
+      const hit = wanted.filter((t) => nameTokens.has(t)).length
+      if (hit === wanted.length) add(20, 'Title matches')
+      else if (hit / wanted.length >= 0.75) add(5, `Title mostly matches (${hit}/${wanted.length} words)`)
+      else reject(`Title doesn't match (${hit}/${wanted.length} words)`)
+    }
+
+    // Author
+    const lastNames = authorLastNames(edition.author)
+    if (lastNames.length) {
+      if (lastNames.some((n) => nameTokens.has(n))) add(10, 'Author named')
+      else add(-5, 'Author not in name')
+    }
+
+    // Edition: reading vs drama
+    const isDramaName = DRAMA_RX.test(name)
+    if (request.editionType === 'drama') {
+      if (isDramaName) add(15, 'Looks like a dramatisation')
+      else add(-25, 'No sign it is a dramatisation')
+      const wantedProducer = producerOf([edition.publisher, edition.title, edition.subtitle].join(' '))
+      const releaseProducer = producerOf(name)
+      if (wantedProducer && releaseProducer === wantedProducer) add(10, `Same production (${wantedProducer})`)
+      else if (wantedProducer && releaseProducer) add(-20, `Different production (${releaseProducer}, not ${wantedProducer})`)
+    } else if (DRAMA_STRONG_RX.test(name)) {
+      reject('Looks like a dramatisation, not a reading')
+    } else if (isDramaName) {
+      add(-10, 'Mentions BBC (may be a dramatisation)')
+    }
+
+    // Abridged
+    if (/\babridged\b/i.test(name) && !/unabridged/i.test(name) && !edition.abridged) add(-30, 'Abridged')
+
+    // Ebook-only fakes, films and TV
+    const hasAudioHint = AUDIO_HINT_RX.test(name)
+    if (EBOOK_RX.test(name) && !hasAudioHint) reject('Looks like an ebook')
+    const cats = release.categories || []
+    const videoCategory = cats.some((c) => (c >= 2000 && c < 3000) || (c >= 5000 && c < 6000)) && !cats.some((c) => c >= 3000 && c < 4000)
+    if (!STRONG_AUDIO_RX.test(name) && (VIDEO_RX.test(name) || (videoCategory && !hasAudioHint))) reject('Looks like a film or TV release')
+
+    // Size vs runtime
+    const runtimeMin = edition.duration || 0
+    if (runtimeMin && release.size) {
+      const minBytes = runtimeMin * 60 * 3000 // 24 kbps floor
+      const maxLossy = runtimeMin * 60 * 40000 // 320 kbps
+      if (release.size < minBytes * 0.8) reject(`Too small (${formatSize(release.size)}) for ${formatRuntime(runtimeMin)}`)
+      else if (release.size > maxLossy * 1.5) add(-15, `Much bigger than expected (${formatSize(release.size)}) - collection or lossless?`)
+      else add(5, `Size fits ${formatRuntime(runtimeMin)}`)
+    }
+
+    // Seeders
+    if (!release.seeders) add(-20, 'No seeders')
+    else add(Math.min(15, Math.round(Math.log2(release.seeders + 1) * 3)), `${release.seeders} seeders`)
+
+    if (release.lastResort) reasons.push({ text: 'Last-resort indexer', good: false })
+
+    // rawScore orders results; the shown score is capped at 100
+    return { score: Math.max(0, Math.min(100, score)), rawScore: score, reasons, rejected }
+  }
+
+  //
+  // Grab
+  //
+
+  /**
+   * @param {import('../models/AudiobookRequest')} request
+   * @param {string} key result key from the last search
+   */
+  async grab(request, key) {
+    const cached = this.searchCache.get(request.id)
+    if (!cached || Date.now() - cached.at > SEARCH_CACHE_MS) throw new Error('Search results expired - search again')
+    const release = cached.results.find((r) => r.key === key)
+    if (!release) throw new Error('Release not found - search again')
+    if (ACTIVE.includes(request.status)) throw new Error('Something is already being fetched for this book')
+
+    let magnet = release.magnetUrl || null
+    let torrentB64 = null
+    if (!magnet && release.downloadUrl) {
+      const jackettBase = this.config.jackett.url.replace(/\/$/, '')
+      if (!release.downloadUrl.startsWith(jackettBase)) throw new Error('Unexpected download URL')
+      const res = await fetch(release.downloadUrl, { redirect: 'manual', signal: AbortSignal.timeout(60000) })
+      const location = res.headers.get('location') || ''
+      if (res.status >= 300 && res.status < 400 && location.startsWith('magnet:')) {
+        magnet = location
+      } else if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer())
+        if (buf.slice(0, 7).toString() === 'magnet:') magnet = buf.toString().trim()
+        else torrentB64 = buf.toString('base64')
+      } else {
+        throw new Error(`Could not fetch the torrent (HTTP ${res.status})`)
+      }
+    }
+    if (!magnet && !torrentB64) throw new Error('Release has no magnet or torrent')
+
+    let hash = null
+    try {
+      hash = magnet ? await this.deluge.call('core.add_torrent_magnet', [magnet, {}]) : await this.deluge.call('core.add_torrent_file', [`${request.id}.torrent`, torrentB64, {}])
+    } catch (error) {
+      if (!/already/i.test(error.message)) throw error
+    }
+    hash = (hash || release.infoHash || hashFromMagnet(magnet) || '').toLowerCase()
+    if (!hash) throw new Error('Deluge did not return a torrent hash')
+
+    try {
+      await this.deluge.call('label.set_torrent', [hash, release.label])
+    } catch (error) {
+      // Label missing: create it once (seeding rules are set on the seedbox, see notes)
+      await this.deluge.call('label.add', [release.label]).catch(() => {})
+      await this.deluge.call('label.set_torrent', [hash, release.label])
+    }
+
+    await request.update({
+      status: 'grabbed',
+      statusMessage: null,
+      progress: 0,
+      torrentHash: hash,
+      torrentName: null,
+      importedPath: null,
+      release: { title: release.title, indexer: release.integration, indexerId: release.indexerId, size: release.size, seeders: release.seeders, infoHash: hash, label: release.label }
+    })
+    Logger.info(`[AudiobookFetchManager] Grabbed "${release.title}" (${release.integration}) for "${request.edition?.title}"`)
+    this.emitUpdate(request)
+    this.startPolling()
+    return request
+  }
+
+  //
+  // Polling: seedbox progress, staging arrival, import, seedbox cleanup
+  //
+
+  startPolling() {
+    if (this.pollTimer) return
+    this.pollTimer = setInterval(() => this.poll(), POLL_MS)
+    setTimeout(() => this.poll(), 2000)
+  }
+
+  stopPolling() {
+    if (this.pollTimer) clearInterval(this.pollTimer)
+    this.pollTimer = null
+  }
+
+  async poll() {
+    if (this.polling || !this.enabled) return
+    this.polling = true
+    try {
+      const requests = await Database.audiobookRequestModel.findAll({
+        where: { [Op.or]: [{ status: ACTIVE }, { cleanupPending: true }] }
+      })
+      if (!requests.length) return this.stopPolling()
+
+      const hashes = requests.map((r) => r.torrentHash).filter(Boolean)
+      let torrents = {}
+      try {
+        torrents = hashes.length ? await this.deluge.call('core.get_torrents_status', [{ id: hashes }, ['name', 'state', 'progress', 'ratio', 'download_payload_rate', 'eta', 'total_wanted']]) : {}
+      } catch (error) {
+        Logger.warn(`[AudiobookFetchManager] Deluge poll failed: ${error.message}`)
+        return
+      }
+
+      for (const request of requests) {
+        try {
+          await this.pollRequest(request, torrents[request.torrentHash])
+        } catch (error) {
+          Logger.error(`[AudiobookFetchManager] Poll of "${request.edition?.title}" failed:`, error)
+        }
+      }
+    } finally {
+      this.polling = false
+    }
+  }
+
+  /**
+   * @param {import('../models/AudiobookRequest')} request
+   * @param {Object} [torrent] Deluge status, undefined if the torrent is not on the seedbox
+   */
+  async pollRequest(request, torrent) {
+    // Seeding finished for a book that's already in the library (TorrentDay ratio rule)
+    if (request.cleanupPending && !ACTIVE.includes(request.status)) {
+      if (!torrent) return request.update({ cleanupPending: false })
+      if (torrent.state === 'Paused' && torrent.progress >= 100) {
+        await this.deluge.call('core.remove_torrent', [request.torrentHash, true])
+        Logger.info(`[AudiobookFetchManager] Removed "${torrent.name}" from the seedbox after seeding`)
+        await request.update({ cleanupPending: false })
+      }
+      return
+    }
+
+    if (request.status === 'grabbed' || request.status === 'downloading') {
+      if (!torrent) {
+        return this.setStatus(request, 'failed', 'Torrent is no longer on the seedbox')
+      }
+      if (torrent.state === 'Error') {
+        return this.setStatus(request, request.status, `Seedbox reports an error for this torrent`, { torrentName: torrent.name })
+      }
+      if (torrent.progress >= 100) {
+        return this.setStatus(request, 'syncing', 'Waiting for the seedbox sync to bring it down', { torrentName: torrent.name, progress: 1 })
+      }
+      const eta = torrent.eta > 0 ? `, ${formatRuntime(Math.round(torrent.eta / 60))} left` : ''
+      const message = torrent.state === 'Downloading' ? `${Math.round(torrent.progress)}%${eta}` : torrent.state
+      return this.setStatus(request, 'downloading', message, { torrentName: torrent.name, progress: torrent.progress / 100 })
+    }
+
+    if (request.status === 'syncing') {
+      const stagingPath = Path.join(this.config.stagingPath, request.torrentName || '')
+      if (request.torrentName && (await fs.pathExists(stagingPath))) {
+        await this.importRequest(request)
+      }
+      return
+    }
+
+    if (request.status === 'importing') {
+      // Interrupted import (server restart): try again
+      await this.importRequest(request)
+    }
+  }
+
+  async setStatus(request, status, statusMessage, extra = {}) {
+    const changed = request.status !== status || request.statusMessage !== statusMessage || Object.keys(extra).some((k) => request[k] !== extra[k])
+    if (!changed) return
+    await request.update({ status, statusMessage, ...extra })
+    this.emitUpdate(request)
+  }
+
+  emitUpdate(request) {
+    SocketAuthority.adminEmitter('audiobook_request_updated', request.toJSONForClient())
+  }
+
+  //
+  // Import
+  //
+
+  /**
+   * Destination folder:
+   *   reading in a series: <Author>/<Series>/<NN> - <Title>
+   *   reading:             <Author>/<Title>
+   *   drama:               <Author>/Audio Dramas/<Title>
+   */
+  async buildDestination(baseFolder, request) {
+    const edition = request.edition || {}
+    const authorDir = await this.existingDir(baseFolder, sanitizeFilename((edition.author || 'Unknown Author').split(',')[0].trim()))
+    const title = sanitizeFilename(mainTitle(edition.title) || edition.title || 'Unknown Title')
+    const series = edition.series?.[0]
+    if (request.editionType === 'drama') return Path.join(authorDir, 'Audio Dramas', title)
+    if (series?.series) {
+      const seq = series.sequence ? `${/^\d+$/.test(series.sequence) ? series.sequence.padStart(2, '0') : series.sequence} - ` : ''
+      const seriesDir = await this.existingDir(authorDir, sanitizeFilename(series.series))
+      return Path.join(seriesDir, `${seq}${title}`)
+    }
+    return Path.join(authorDir, title)
+  }
+
+  /**
+   * Reuse a folder that differs only in spacing/punctuation/case ("J.R.R. Tolkien" vs
+   * "J. R. R. Tolkien") instead of creating a near-duplicate next to it
+   */
+  async existingDir(parent, name) {
+    const key = normalize(name).replace(/ /g, '')
+    if (await fs.pathExists(parent)) {
+      for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+        if (entry.isDirectory() && normalize(entry.name).replace(/ /g, '') === key) return Path.join(parent, entry.name)
+      }
+    }
+    return Path.join(parent, name)
+  }
+
+  async walk(dir) {
+    const out = []
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = Path.join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...(await this.walk(full)))
+      else if (entry.isFile()) out.push(full)
+    }
+    return out
+  }
+
+  /**
+   * @param {import('../models/AudiobookRequest')} request
+   */
+  async importRequest(request) {
+    if (this.importing?.has(request.id)) return
+    this.importing = this.importing || new Set()
+    this.importing.add(request.id)
+    try {
+      await this.setStatus(request, 'importing', 'Filing into the library')
+      const source = Path.join(this.config.stagingPath, request.torrentName)
+      const stat = await fs.stat(source)
+      const files = stat.isDirectory() ? await this.walk(source) : [source]
+      const sourceRoot = stat.isDirectory() ? source : Path.dirname(source)
+
+      const audio = files.filter((f) => AUDIO_EXT.has(Path.extname(f).toLowerCase()))
+      if (!audio.length) {
+        const archives = files.filter((f) => ARCHIVE_EXT.has(Path.extname(f).toLowerCase()))
+        const what = archives.length ? `only archives (${archives.map((f) => Path.basename(f)).slice(0, 3).join(', ')})` : `no audio files (${files.length} other files)`
+        throw new Error(`Release has ${what}`)
+      }
+      const keep = [...audio, ...files.filter((f) => KEEP_EXT.has(Path.extname(f).toLowerCase()))]
+
+      // Disc folders ("The Lord of the Rings Disc 3", "CD1") become "Disc N", which Bookfire's scanner
+      // orders by number; any other nesting is flattened with the folder names as a filename prefix
+      const plan = keep.map((file) => {
+        const rel = Path.relative(sourceRoot, file)
+        const parts = rel.split(Path.sep)
+        const base = parts[parts.length - 1]
+        if (parts.length === 1) return { file, rel: base }
+        const dirs = parts.slice(0, -1)
+        const disc = dirs.length === 1 && /(?:^|[^a-z])(?:cd|dis[ck])\s*(\d{1,3})(?![0-9])/i.exec(dirs[0])
+        if (disc) return { file, rel: Path.join(`Disc ${Number(disc[1])}`, base) }
+        return { file, rel: `${dirs.join(' - ')} - ${base}` }
+      })
+
+      const library = await Database.libraryModel.findByIdWithFolders(request.wishlistItem?.libraryId || (await request.getWishlistItem()).libraryId)
+      const folder = library?.libraryFolders?.[0]
+      if (!folder) throw new Error('Wish list library has no folder')
+
+      let dest = request.importedPath || (await this.buildDestination(folder.path, request))
+      if (!request.importedPath && (await fs.pathExists(dest))) dest = `${dest} (${request.asin || Date.now()})`
+      await request.update({ importedPath: dest })
+
+      Watcher.addIgnoreDir(dest)
+      try {
+        for (const { file, rel } of plan) {
+          const target = Path.join(dest, ...rel.split(Path.sep).map((part) => sanitizeFilename(part)))
+          await fs.ensureDir(Path.dirname(target))
+          if (!(await fs.pathExists(target))) await fs.move(file, target)
+        }
+        await this.fixOwnership(dest, folder.path)
+      } finally {
+        Watcher.removeIgnoreDir(dest)
+      }
+
+      // Scan as a new item (unless an earlier interrupted attempt already did), then match the exact edition
+      let libraryItem = await Database.libraryItemModel.findOne({ where: { path: dest } })
+      if (!libraryItem) libraryItem = await LibraryItemScanner.scanPotentialNewLibraryItem(dest, library, folder, false)
+      if (!libraryItem) throw new Error('Bookfire did not recognise the folder as a book')
+      const expanded = await Database.libraryItemModel.getExpandedById(libraryItem.id)
+      const match = await Scanner.quickMatchLibraryItem(this.apiRouter, expanded, { provider: 'audible', matchData: request.edition, overrideCover: true, overrideDetails: true })
+      if (match?.warning) Logger.warn(`[AudiobookFetchManager] Match warning for "${request.edition?.title}": ${match.warning}`)
+      await this.removeFolderSeries(libraryItem.id, 'Audio Dramas')
+
+      // Leftovers in staging (nfo, txt, sample files...) are not needed any more
+      if (await fs.pathExists(source)) await fs.remove(source)
+
+      // Seedbox: public releases stop at ratio 0 and can go now; TorrentDay seeds to its ratio first
+      let cleanupPending = false
+      if (request.release?.label === 'torrentday-arr') cleanupPending = true
+      else await this.deluge.call('core.remove_torrent', [request.torrentHash, true]).catch((e) => Logger.warn(`[AudiobookFetchManager] Could not remove torrent: ${e.message}`))
+
+      await request.update({ libraryItemId: libraryItem.id, cleanupPending })
+      await this.setStatus(request, 'done', `Filed in ${Path.relative(folder.path, dest)}`)
+      Logger.info(`[AudiobookFetchManager] Imported "${request.edition?.title}" into ${dest}`)
+    } catch (error) {
+      Logger.error(`[AudiobookFetchManager] Import of "${request.edition?.title}" failed:`, error)
+      await this.setStatus(request, 'failed', `Import failed: ${error.message}`)
+    } finally {
+      this.importing.delete(request.id)
+    }
+  }
+
+  /** Make imported files match the rest of the library (the container runs as root) */
+  async fixOwnership(dest, libraryRoot) {
+    const owner = this.config.owner || (await fs.stat(libraryRoot))
+    const set = async (p, mode) => {
+      await fs.chown(p, owner.uid, owner.gid).catch(() => {})
+      await fs.chmod(p, mode).catch(() => {})
+    }
+    const visit = async (dir) => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const full = Path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          await visit(full)
+          await set(full, 0o775)
+        } else {
+          await set(full, 0o664)
+        }
+      }
+    }
+    await visit(dest)
+    // dest and any parent folders this import created (Author, Series, Audio Dramas)
+    for (let dir = dest; dir.startsWith(libraryRoot + Path.sep); dir = Path.dirname(dir)) {
+      await set(dir, 0o775)
+    }
+  }
+
+  /** The folder layout makes the scanner read "Audio Dramas" as a series; drop it */
+  async removeFolderSeries(libraryItemId, seriesName) {
+    const item = await Database.libraryItemModel.getExpandedById(libraryItemId)
+    const series = item?.media?.series?.find((s) => s.name === seriesName)
+    if (!series) return
+    await series.bookSeries.destroy()
+    await this.apiRouter.checkRemoveEmptySeries([series.id])
+    const refreshed = await Database.libraryItemModel.getExpandedById(libraryItemId)
+    SocketAuthority.libraryItemEmitter('item_updated', refreshed)
+  }
+
+  //
+  // Manual actions
+  //
+
+  /**
+   * Give up on the current release: blocklist it, remove it from the seedbox (unless the book
+   * was already filed), and go back to "wanted".
+   *
+   * @param {import('../models/AudiobookRequest')} request
+   */
+  async reset(request) {
+    const blocklist = [...(request.blocklist || [])]
+    if (request.status !== 'done') {
+      if (request.release?.infoHash) blocklist.push(request.release.infoHash)
+      if (request.release?.title) blocklist.push(request.release.title)
+      if (request.torrentHash && this.deluge) await this.deluge.call('core.remove_torrent', [request.torrentHash, true]).catch(() => {})
+      if (request.torrentName && (await fs.pathExists(Path.join(this.config.stagingPath, request.torrentName)))) {
+        await fs.remove(Path.join(this.config.stagingPath, request.torrentName)).catch(() => {})
+      }
+    }
+    await request.update({
+      status: 'wanted',
+      statusMessage: null,
+      progress: 0,
+      release: null,
+      torrentHash: null,
+      torrentName: null,
+      importedPath: request.status === 'done' ? null : request.importedPath,
+      libraryItemId: null,
+      cleanupPending: false,
+      blocklist: [...new Set(blocklist)]
+    })
+    this.emitUpdate(request)
+    return request
+  }
+
+  /**
+   * Retry a failed step: download still on the seedbox -> resume polling; files in staging -> import again
+   *
+   * @param {import('../models/AudiobookRequest')} request
+   */
+  async retry(request) {
+    if (request.status !== 'failed') throw new Error('Only failed requests can be retried')
+    if (!request.torrentHash) throw new Error('Nothing was grabbed - search for a release instead')
+    await this.setStatus(request, request.torrentName ? 'syncing' : 'grabbed', 'Retrying')
+    this.startPolling()
+    setTimeout(() => this.poll(), 500)
+    return request
+  }
+}
+
+module.exports = new AudiobookFetchManager()
+module.exports.guessEditionType = guessEditionType

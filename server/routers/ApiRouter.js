@@ -42,6 +42,7 @@ const ToReadController = require('../controllers/ToReadController')
 const DuplicatesController = require('../controllers/DuplicatesController')
 const NerdTinderController = require('../controllers/NerdTinderController')
 const ReadAlongController = require('../controllers/ReadAlongController')
+const AudiobookFetchController = require('../controllers/AudiobookFetchController')
 const ArticleController = require('../controllers/ArticleController')
 
 class ApiRouter {
@@ -398,6 +399,19 @@ class ApiRouter {
     this.router.post('/jackett/integrations/:id/test', JackettController.testIntegration)
     this.router.get('/jackett/categories', JackettController.getCategories)
     this.router.post('/jackett/search', JackettController.search)
+
+    //
+    // Audiobook fetching from the wish list (Admin only, see AudiobookFetchManager)
+    //
+    this.router.get('/audiobook-fetch/config', AudiobookFetchController.getConfig)
+    this.router.get('/audiobook-fetch/editions', AudiobookFetchController.middleware, AudiobookFetchController.searchEditions)
+    this.router.get('/audiobook-fetch/requests', AudiobookFetchController.middleware, AudiobookFetchController.getRequests)
+    this.router.post('/audiobook-fetch/requests', AudiobookFetchController.middleware, AudiobookFetchController.setEdition)
+    this.router.patch('/audiobook-fetch/requests/:id', AudiobookFetchController.middleware, AudiobookFetchController.updateRequest)
+    this.router.post('/audiobook-fetch/requests/:id/search', AudiobookFetchController.middleware, AudiobookFetchController.searchReleases)
+    this.router.post('/audiobook-fetch/requests/:id/grab', AudiobookFetchController.middleware, AudiobookFetchController.grab)
+    this.router.post('/audiobook-fetch/requests/:id/retry', AudiobookFetchController.middleware, AudiobookFetchController.retry)
+    this.router.post('/audiobook-fetch/requests/:id/reset', AudiobookFetchController.middleware, AudiobookFetchController.reset)
 
     //
     // Download Client Routes (Admin only)

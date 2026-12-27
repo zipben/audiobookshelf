@@ -40,6 +40,7 @@ const ApiCacheManager = require('./managers/ApiCacheManager')
 const BinaryManager = require('./managers/BinaryManager')
 const ShareManager = require('./managers/ShareManager')
 const ReadAlongManager = require('./managers/ReadAlongManager')
+const AudiobookFetchManager = require('./managers/AudiobookFetchManager')
 const ArticleManager = require('./managers/ArticleManager')
 const LibraryScanner = require('./scanner/LibraryScanner')
 
@@ -170,6 +171,7 @@ class Server {
 
     await ShareManager.init()
     await ReadAlongManager.init()
+    await AudiobookFetchManager.init(this.apiRouter)
     ArticleManager.init()
     await this.backupManager.init()
     await RssFeedManager.init()

@@ -195,6 +195,11 @@ class Database {
     return this.models.readAlongLink
   }
 
+  /** @type {typeof import('./models/AudiobookRequest')} */
+  get audiobookRequestModel() {
+    return this.models.audiobookRequest
+  }
+
   /** @type {typeof import('./models/ArticleFeed')} */
   get articleFeedModel() {
     return this.models.articleFeed
@@ -396,6 +401,7 @@ class Database {
     require('./models/ReadAlongLink').init(this.sequelize)
     require('./models/ArticleFeed').init(this.sequelize)
     require('./models/ArticleSource').init(this.sequelize)
+    require('./models/AudiobookRequest').init(this.sequelize)
 
     // Set up associations after all models are initialized
     Object.values(this.sequelize.models).forEach(model => {

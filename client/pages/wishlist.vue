@@ -25,7 +25,7 @@
                   <button
                     v-for="(library, index) in libraries"
                     :key="library.id"
-                    @click="addBookFromSearch(book, library.id)"
+                    @click="onLibraryClick(book, library.id)"
                     class="flex items-center space-x-1 px-2 py-1 rounded text-sm transition-colors"
                     :class="[index % 5 === 0 ? 'bg-purple-500 hover:bg-purple-400' : '', index % 5 === 1 ? 'bg-blue-500 hover:bg-blue-400' : '', index % 5 === 2 ? 'bg-green-500 hover:bg-green-400' : '', index % 5 === 3 ? 'bg-yellow-500 hover:bg-yellow-400' : '', index % 5 === 4 ? 'bg-red-500 hover:bg-red-400' : '']"
                   >
@@ -48,7 +48,6 @@
         </div>
 
         <div v-if="wishlistItems.length" class="bg-primary/20 rounded-lg overflow-hidden">
-          <div class="mb-2 p-2 text-xs text-gray-400">Debug: {{ wishlistItems.length }} items, User: {{ currentUserId }}, Admin: {{ userIsAdminOrUp }}</div>
           <table class="w-full table-fixed">
             <thead class="bg-primary/40">
               <tr class="border-b border-gray-600">
@@ -59,7 +58,7 @@
                 <th class="text-left px-2 py-3 text-sm font-semibold text-gray-200 w-16">Library</th>
                 <th v-if="userIsAdminOrUp" class="text-left px-2 py-3 text-sm font-semibold text-gray-200 w-24">Added By</th>
                 <th class="text-left px-2 py-3 text-sm font-semibold text-gray-200 w-56">Progress</th>
-                <th class="text-center px-2 py-3 text-sm font-semibold text-gray-200 w-20">Actions</th>
+                <th class="text-center px-2 py-3 text-sm font-semibold text-gray-200 w-28">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -77,6 +76,12 @@
                       <span class="material-symbols text-base" aria-label="Already in a library">check_circle</span>
                     </nuxt-link>
                   </div>
+                  <template v-if="fetchRequest(item)">
+                    <p class="text-xs text-gray-400 truncate mt-0.5" :title="editionSummary(fetchRequest(item))">
+                      <span v-if="fetchRequest(item).editionType === 'drama'" class="px-1 rounded bg-purple-600/40 text-purple-200 mr-1">Audio Drama</span>{{ editionSummary(fetchRequest(item)) }}
+                    </p>
+                  </template>
+                  <button v-else-if="isFetchLibrary(item.libraryId)" class="text-xs text-yellow-400 hover:text-yellow-300 mt-0.5" @click="openEditionModal(item)">Choose edition</button>
                 </td>
                 <td class="px-2 py-3 w-28">
                   <p class="text-sm text-gray-300 truncate" :title="item.author || 'Unknown Author'">{{ item.author || 'Unknown Author' }}</p>
@@ -99,6 +104,17 @@
                   </p>
                 </td>
                 <td class="px-2 py-3 w-56">
+                  <div v-if="fetchRequest(item) && fetchRequest(item).status !== 'wanted'" class="w-full mb-1">
+                    <div class="flex items-center text-xs">
+                      <span class="px-1.5 py-0.5 rounded mr-1 shrink-0" :class="statusClass(fetchRequest(item).status)">{{ statusText(fetchRequest(item).status) }}</span>
+                      <span class="text-gray-400 truncate" :title="fetchRequest(item).statusMessage || ''">{{ fetchRequest(item).statusMessage }}</span>
+                    </div>
+                    <div v-if="fetchRequest(item).status === 'downloading'" class="w-full bg-gray-700 rounded-full h-1 mt-1">
+                      <div class="bg-green-500 h-1 rounded-full transition-all duration-300" :style="{ width: Math.round((fetchRequest(item).progress || 0) * 100) + '%' }"></div>
+                    </div>
+                    <p v-if="fetchRequest(item).release && fetchRequest(item).status !== 'done'" class="text-xs text-gray-500 truncate mt-0.5" :title="fetchRequest(item).release.title">{{ fetchRequest(item).release.indexer }}: {{ fetchRequest(item).release.title }}</p>
+                    <nuxt-link v-if="fetchRequest(item).libraryItemId" :to="`/item/${fetchRequest(item).libraryItemId}`" class="text-xs text-success hover:underline">Open in library</nuxt-link>
+                  </div>
                   <div class="w-full">
                     <div v-if="getDownloadProgress(item.id) && getDownloadProgress(item.id).length > 0" class="space-y-1">
                       <div v-for="download in getDownloadProgress(item.id)" :key="download.hash" class="space-y-1">
@@ -135,8 +151,22 @@
                     </div>
                   </div>
                 </td>
-                <td class="px-2 py-3 w-20">
+                <td class="px-2 py-3 w-28">
                   <div class="flex items-center justify-center space-x-1 flex-shrink-0">
+                    <template v-if="fetchRequest(item)">
+                      <button v-if="['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openReleasesModal(item)" class="text-yellow-400 hover:text-yellow-300 transition-colors p-1" title="Find releases">
+                        <span class="material-symbols text-sm">travel_explore</span>
+                      </button>
+                      <button v-if="fetchRequest(item).status === 'failed' && fetchRequest(item).release" @click="retryFetch(item)" class="text-green-400 hover:text-green-300 transition-colors p-1" title="Retry">
+                        <span class="material-symbols text-sm">refresh</span>
+                      </button>
+                      <button v-if="['grabbed', 'downloading', 'syncing', 'failed'].includes(fetchRequest(item).status) && fetchRequest(item).release" @click="resetFetch(item)" class="text-orange-400 hover:text-orange-300 transition-colors p-1" title="Give up on this release (blocklist it) and search again">
+                        <span class="material-symbols text-sm">block</span>
+                      </button>
+                      <button v-if="['wanted', 'failed'].includes(fetchRequest(item).status)" @click="openEditionModal(item)" class="text-gray-400 hover:text-gray-200 transition-colors p-1" title="Change edition">
+                        <span class="material-symbols text-sm">edit</span>
+                      </button>
+                    </template>
                     <button @click="searchAnnaArchive(item)" class="text-blue-400 hover:text-blue-300 transition-colors p-1" title="Search on Anna's Archive">
                       <span class="material-symbols text-sm">search</span>
                     </button>
@@ -159,6 +189,9 @@
         </div>
       </div>
     </div>
+
+    <modals-wishlist-edition-modal v-if="fetchConfig.enabled" v-model="editionModal.show" :book="editionModal.book" :library-id="editionModal.libraryId" :wishlist-item-id="editionModal.wishlistItemId" @chosen="onEditionChosen" />
+    <modals-wishlist-releases-modal v-if="fetchConfig.enabled" v-model="releasesModal.show" :request="releasesModal.request" @updated="onRequestUpdated" />
 
     <!-- Jackett Search Modal -->
     <modals-modal v-if="jackettEnabled" v-model="showJackettModal" name="jackett-search" :width="1200" :height="'unset'">
@@ -381,7 +414,12 @@ export default {
       cancellingDownloads: {},
       importingDownloads: {},
       forceStartingDownloads: {},
-      libraries: []
+      libraries: [],
+      // Audiobook fetching (AudiobookFetchManager)
+      fetchConfig: { enabled: false, libraryIds: [] },
+      fetchRequests: {},
+      editionModal: { show: false, book: null, libraryId: null, wishlistItemId: null },
+      releasesModal: { show: false, request: null }
     }
   },
   computed: {
@@ -445,6 +483,91 @@ export default {
     }
   },
   methods: {
+    isFetchLibrary(libraryId) {
+      return this.fetchConfig.enabled && this.fetchConfig.libraryIds.includes(libraryId)
+    },
+    fetchRequest(item) {
+      return this.fetchRequests[item.id] || null
+    },
+    editionSummary(request) {
+      const e = request.edition || {}
+      const parts = []
+      if (e.narrator) parts.push(e.narrator)
+      if (e.duration) parts.push(`${Math.floor(e.duration / 60)}h ${e.duration % 60}m`)
+      if (e.abridged) parts.push('Abridged')
+      if (e.publisher) parts.push(e.publisher)
+      return parts.join(' · ')
+    },
+    statusText(status) {
+      return { grabbed: 'Grabbed', downloading: 'Downloading', syncing: 'Syncing', importing: 'Importing', done: 'In library', failed: 'Failed' }[status] || status
+    },
+    statusClass(status) {
+      if (status === 'done') return 'bg-green-600/40 text-green-200'
+      if (status === 'failed') return 'bg-red-600/40 text-red-200'
+      return 'bg-blue-600/40 text-blue-200'
+    },
+    async loadFetchConfig() {
+      try {
+        this.fetchConfig = await this.$axios.$get('/api/audiobook-fetch/config')
+        if (this.fetchConfig.enabled) await this.loadFetchRequests()
+      } catch (error) {
+        this.fetchConfig = { enabled: false, libraryIds: [] }
+      }
+    },
+    async loadFetchRequests() {
+      try {
+        const data = await this.$axios.$get('/api/audiobook-fetch/requests')
+        const map = {}
+        for (const r of data.requests || []) map[r.wishlistItemId] = r
+        this.fetchRequests = map
+      } catch (error) {
+        console.error('Failed to load audiobook requests', error)
+      }
+    },
+    onLibraryClick(book, libraryId) {
+      if (this.isFetchLibrary(libraryId)) {
+        this.editionModal = { show: true, book: { title: book.title, author: book.authors }, libraryId, wishlistItemId: null }
+        this.searchResults = []
+      } else {
+        this.addBookFromSearch(book, libraryId)
+      }
+    },
+    openEditionModal(item) {
+      this.editionModal = { show: true, book: { title: item.title, author: item.author }, libraryId: item.libraryId, wishlistItemId: item.id }
+    },
+    onEditionChosen({ wishlistItem, request }) {
+      const index = this.wishlistItems.findIndex((i) => i.id === wishlistItem.id)
+      if (index === -1) this.wishlistItems.unshift(wishlistItem)
+      else this.$set(this.wishlistItems, index, { ...this.wishlistItems[index], ...wishlistItem })
+      this.onRequestUpdated(request)
+      this.searchQuery = ''
+      this.searchResults = []
+    },
+    onRequestUpdated(request) {
+      if (request) this.$set(this.fetchRequests, request.wishlistItemId, request)
+    },
+    openReleasesModal(item) {
+      this.releasesModal = { show: true, request: this.fetchRequest(item) }
+    },
+    async retryFetch(item) {
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/requests/${this.fetchRequest(item).id}/retry`)
+        this.onRequestUpdated(data.request)
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Retry failed')
+      }
+    },
+    async resetFetch(item) {
+      const request = this.fetchRequest(item)
+      if (!confirm(`Give up on "${request.release?.title}"? It will be removed from the seedbox and never offered again for this book.`)) return
+      try {
+        const data = await this.$axios.$post(`/api/audiobook-fetch/requests/${request.id}/reset`)
+        this.onRequestUpdated(data.request)
+        this.$toast.success('Release blocklisted - search again to pick another')
+      } catch (error) {
+        this.$toast.error(error.response?.data?.error || 'Could not reset')
+      }
+    },
     async deleteWishlistItem(item) {
       try {
         console.log('Deleting wishlist item:', item)
@@ -981,6 +1104,8 @@ export default {
     this.loadWishlistItems()
     this.loadDownloadClients()
     this.loadLibraries()
+    this.loadFetchConfig()
+    this.$root.socket?.on('audiobook_request_updated', this.onRequestUpdated)
 
     // Start progress monitoring if user is admin
     if (this.userIsAdminOrUp) {
@@ -993,6 +1118,7 @@ export default {
   beforeDestroy() {
     // Stop progress monitoring
     this.stopProgressMonitoring()
+    this.$root.socket?.off('audiobook_request_updated', this.onRequestUpdated)
 
     // Remove click outside handler
     document.removeEventListener('click', this.handleClickOutside)

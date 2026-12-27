@@ -374,6 +374,8 @@ class WishlistController {
         return res.status(404).json({ error: 'Wishlist item not found' })
       }
 
+      // Fetch request goes with the item (SQLite foreign keys are not enforced)
+      await Database.audiobookRequestModel.destroy({ where: { wishlistItemId: wishlistItem.id } })
       await wishlistItem.destroy()
 
       Logger.info(`[WishlistController] Deleted wishlist item "${wishlistItem.title}" ${req.user.isAdminOrUp ? `(owned by user ${wishlistItem.userId})` : ''} by user ${req.user.id}`)
