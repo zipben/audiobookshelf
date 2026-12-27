@@ -46,6 +46,14 @@ class AudiobookFeedItem extends Model {
     this.info
     /** @type {string[]|null} AudioBook Bay categories, or the indexer's fixed genre; null = not classified yet */
     this.genres
+    /** @type {'audio'|'ebook'} */
+    this.kind
+    /** @type {string|null} ebook grabs: grabbed/downloading/syncing/importing/done/failed */
+    this.grabStatus
+    /** @type {{libraryId, torrentHash, torrentName, progress, statusMessage, importedPath, libraryItemId}|null} */
+    this.grab
+    /** @type {boolean} ebook torrent still to be removed from the seedbox once it stops seeding */
+    this.cleanupPending
     /** @type {Date} */
     this.createdAt
   }
@@ -88,7 +96,17 @@ class AudiobookFeedItem extends Model {
         },
         requestId: DataTypes.UUID,
         info: DataTypes.JSON,
-        genres: DataTypes.JSON
+        genres: DataTypes.JSON,
+        kind: {
+          type: DataTypes.STRING,
+          defaultValue: 'audio'
+        },
+        grabStatus: DataTypes.STRING,
+        grab: DataTypes.JSON,
+        cleanupPending: {
+          type: DataTypes.BOOLEAN,
+          defaultValue: false
+        }
       },
       {
         sequelize,
@@ -117,6 +135,9 @@ class AudiobookFeedItem extends Model {
       requestId: this.requestId,
       info: this.info && !this.info.none ? this.info : null,
       genres: this.genres || [],
+      kind: this.kind || 'audio',
+      grabStatus: this.grabStatus || null,
+      grab: this.grab ? { libraryId: this.grab.libraryId, progress: this.grab.progress, statusMessage: this.grab.statusMessage, libraryItemId: this.grab.libraryItemId || null } : null,
       createdAt: this.createdAt
     }
   }

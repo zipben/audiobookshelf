@@ -420,6 +420,7 @@ class ApiRouter {
     this.router.post('/audiobook-fetch/feed/check', AudiobookFetchController.middleware, AudiobookFetchController.checkFeed)
     this.router.post('/audiobook-fetch/feed/:id/dismiss', AudiobookFetchController.middleware, AudiobookFetchController.dismissFeedItem)
     this.router.post('/audiobook-fetch/feed/:id/grab', AudiobookFetchController.middleware, AudiobookFetchController.grabFeedItem)
+    this.router.post('/audiobook-fetch/feed/:id/grab-ebook', AudiobookFetchController.middleware, AudiobookFetchController.grabFeedEbook)
 
     //
     // Download Client Routes (Admin only)

@@ -60,6 +60,7 @@ class WishlistController {
     if (!items.length) return
     const [rows] = await Database.sequelize.query(`
       SELECT li.id AS libraryItemId, li.libraryId, l.name AS libraryName, b.title, b.subtitle,
+             (b.ebookFile IS NOT NULL) AS hasEbook, (COALESCE(json_array_length(b.audioFiles), 0) > 0) AS hasAudio,
              GROUP_CONCAT(a.name, '|') AS authors
       FROM libraryItems li
       JOIN books b ON li.mediaType = 'book' AND li.mediaId = b.id
@@ -90,7 +91,7 @@ class WishlistController {
             if (![...wantedAuthor].some((t) => have.has(t))) continue
           }
           seen.add(row.libraryItemId)
-          matches.push({ libraryItemId: row.libraryItemId, libraryId: row.libraryId, libraryName: row.libraryName, title: row.title })
+          matches.push({ libraryItemId: row.libraryItemId, libraryId: row.libraryId, libraryName: row.libraryName, title: row.title, hasEbook: !!row.hasEbook, hasAudio: !!row.hasAudio })
         }
       }
       item.libraryMatches = matches

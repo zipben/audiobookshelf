@@ -39,6 +39,8 @@ const ACTIVE = ['grabbed', 'downloading', 'syncing', 'importing']
 const AUDIO_EXT = new Set(['.mp3', '.m4b', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.wma', '.wav', '.mp4', '.aiff'])
 const KEEP_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.cue', '.pdf'])
 const ARCHIVE_EXT = new Set(['.rar', '.zip', '.7z', '.tar', '.gz'])
+/** Ebook formats, best first */
+const EBOOK_EXT = ['.epub', '.kepub', '.azw3', '.mobi', '.pdf']
 
 const DRAMA_RX = /graphic ?audio|(full|ensemble)[ -]?cast|drama(ti[sz]ed|ti[sz]ation)?s?\b|radio (play|drama|4|four)|audio ?drama|adaptation|\bbbc\b/i
 const DRAMA_STRONG_RX = /graphic ?audio|(full|ensemble)[ -]?cast|drama(ti[sz]ed|ti[sz]ation)?s?\b|radio (play|drama)|audio ?drama|adaptation/i
@@ -168,6 +170,42 @@ function parseReleaseName(name, nameFormat) {
   return { bookTitle: bookTitle || clean, author, format, bitrate }
 }
 
+/**
+ * TorrentDay ebook names: "Sarah Weinman - Without Consent 2025 RETAIL EPUB eBook-CTO"
+ */
+function parseEbookName(name) {
+  const raw = name || ''
+  const format = (/\b(epub|kepub|azw3|mobi)\b/i.exec(raw) || [])[1]?.toUpperCase() || null
+  const clean = raw
+    .replace(/[-.]\w+$/, (m) => (/^-[A-Za-z0-9]{2,12}$/.test(m) && /ebook|epub|retail|pdf|mobi|azw3/i.test(raw) ? '' : m)) // release group
+    .replace(/\b(retail|e-?book|epub|kepub|azw3|mobi|pdf|converted|repack)\b/gi, ' ')
+    .replace(/\b(19|20)\d{2}\b\s*$/, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const withoutYear = clean.replace(/\s(19|20)\d{2}(\s|$).*$/, '').trim() || clean
+  const idx = withoutYear.indexOf(' - ')
+  if (idx > 0) return { bookTitle: withoutYear.slice(idx + 3).trim(), author: withoutYear.slice(0, idx).trim(), format, bitrate: null }
+  return { bookTitle: withoutYear, author: null, format, bitrate: null }
+}
+
+/** A book (EPUB/AZW3/MOBI), not one of the comics or magazines that share TorrentDay's Books category */
+function isEbookRelease(name) {
+  return /\b(epub|kepub|azw3|mobi)\b/i.test(name || '') && !/\b(comics?|magazine|newspaper)\b/i.test(name || '')
+}
+
+/**
+ * Names without " - " ("Katie Shepard God of Thieves"): possible author/title splits, most
+ * likely first; "James Patterson and Adam Hamdy Private Monaco" keeps both authors together
+ */
+function authorSplits(text) {
+  const words = (text || '').split(/\s+/).filter(Boolean)
+  const out = []
+  const andAt = words.findIndex((w, i) => i > 0 && i < 4 && /^(and|&)$/i.test(w))
+  if (andAt > 0) for (const extra of [3, 4, 2]) out.push(andAt + extra)
+  for (const k of [2, 3, 4]) out.push(k)
+  return [...new Set(out)].filter((k) => k < words.length).map((k) => ({ author: words.slice(0, k).join(' '), title: words.slice(k).join(' ') }))
+}
+
 /** 'other' when the title looks non-English */
 function detectLanguage(name, bookTitle) {
   if (FOREIGN_TAG_RX.test(name || '')) return 'other'
@@ -284,6 +322,10 @@ class AudiobookFetchManager {
       const feedColumns = await queryInterface.describeTable('audiobookFeedItems').catch(() => null)
       if (feedColumns && !feedColumns.info) await queryInterface.addColumn('audiobookFeedItems', 'info', { type: DataTypes.JSON })
       if (feedColumns && !feedColumns.genres) await queryInterface.addColumn('audiobookFeedItems', 'genres', { type: DataTypes.JSON })
+      if (feedColumns && !feedColumns.kind) await queryInterface.addColumn('audiobookFeedItems', 'kind', { type: DataTypes.STRING, defaultValue: 'audio' })
+      if (feedColumns && !feedColumns.grabStatus) await queryInterface.addColumn('audiobookFeedItems', 'grabStatus', { type: DataTypes.STRING })
+      if (feedColumns && !feedColumns.grab) await queryInterface.addColumn('audiobookFeedItems', 'grab', { type: DataTypes.JSON })
+      if (feedColumns && !feedColumns.cleanupPending) await queryInterface.addColumn('audiobookFeedItems', 'cleanupPending', { type: DataTypes.BOOLEAN, defaultValue: false })
     } catch (error) {
       Logger.error('[AudiobookFetchManager] Could not update the audiobookRequests table:', error.message)
     }
@@ -302,7 +344,8 @@ class AudiobookFetchManager {
       }
       const active = await Database.audiobookRequestModel.count({ where: { status: ACTIVE } })
       const cleanup = await Database.audiobookRequestModel.count({ where: { cleanupPending: true } })
-      if (active || cleanup) this.startPolling()
+      const ebookActive = await Database.audiobookFeedItemModel.count({ where: { [Op.or]: [{ grabStatus: ACTIVE }, { cleanupPending: true }] } })
+      if (active || cleanup || ebookActive) this.startPolling()
     } catch (error) {
       this.config = null
       Logger.error(`[AudiobookFetchManager] Failed to load ${CONFIG_PATH}:`, error.message)
@@ -343,7 +386,8 @@ class AudiobookFetchManager {
     if (request.editionType === 'drama') queries.push(`${title} ${producerOf([edition.publisher, edition.title, edition.subtitle].join(' ')) || 'drama'}`)
     const uniqueQueries = [...new Set(queries)]
 
-    const { url, apiKey, indexers } = this.config.jackett
+    const { url, apiKey } = this.config.jackett
+    const indexers = this.config.jackett.indexers.filter((i) => i.kind !== 'ebook')
     const errors = []
     const raw = []
     await Promise.all(
@@ -511,7 +555,28 @@ class AudiobookFetchManager {
    */
   async grabRelease(request, release) {
     if (ACTIVE.includes(request.status)) throw new Error('Something is already being fetched for this book')
+    const hash = await this.sendToDeluge(release, request.id)
 
+    await request.update({
+      status: 'grabbed',
+      statusMessage: null,
+      progress: 0,
+      torrentHash: hash,
+      torrentName: null,
+      importedPath: null,
+      release: { title: release.title, indexer: release.integration, indexerId: release.indexerId, size: release.size, seeders: release.seeders, infoHash: hash, label: release.label }
+    })
+    Logger.info(`[AudiobookFetchManager] Grabbed "${release.title}" (${release.integration}) for "${request.edition?.title}"`)
+    this.emitUpdate(request)
+    this.startPolling()
+    return request
+  }
+
+  /**
+   * Add a release to Deluge on the seedbox with its label; returns the info hash
+   * release: { magnetUrl, downloadUrl, infoHash, label }
+   */
+  async sendToDeluge(release, fileId) {
     let magnet = release.magnetUrl || null
     let torrentB64 = null
     if (!magnet && release.downloadUrl) {
@@ -533,7 +598,7 @@ class AudiobookFetchManager {
 
     let hash = null
     try {
-      hash = magnet ? await this.deluge.call('core.add_torrent_magnet', [magnet, {}]) : await this.deluge.call('core.add_torrent_file', [`${request.id}.torrent`, torrentB64, {}])
+      hash = magnet ? await this.deluge.call('core.add_torrent_magnet', [magnet, {}]) : await this.deluge.call('core.add_torrent_file', [`${fileId}.torrent`, torrentB64, {}])
     } catch (error) {
       if (!/already/i.test(error.message)) throw error
     }
@@ -547,20 +612,7 @@ class AudiobookFetchManager {
       await this.deluge.call('label.add', [release.label]).catch(() => {})
       await this.deluge.call('label.set_torrent', [hash, release.label])
     }
-
-    await request.update({
-      status: 'grabbed',
-      statusMessage: null,
-      progress: 0,
-      torrentHash: hash,
-      torrentName: null,
-      importedPath: null,
-      release: { title: release.title, indexer: release.integration, indexerId: release.indexerId, size: release.size, seeders: release.seeders, infoHash: hash, label: release.label }
-    })
-    Logger.info(`[AudiobookFetchManager] Grabbed "${release.title}" (${release.integration}) for "${request.edition?.title}"`)
-    this.emitUpdate(request)
-    this.startPolling()
-    return request
+    return hash
   }
 
   //
@@ -597,10 +649,12 @@ class AudiobookFetchManager {
           Logger.warn(`[AudiobookFetchManager] Feed check of ${indexer.name} failed: ${error.message}`)
           continue
         }
-        const rows = results.map((r) => {
+        let rows = results.map((r) => {
           const hash = (r.infoHash || hashFromMagnet(r.magnetUrl) || '').toLowerCase()
-          const parsed = parseReleaseName(r.title, indexer.nameFormat)
+          const kind = indexer.kind === 'ebook' ? 'ebook' : 'audio'
+          const parsed = kind === 'ebook' ? parseEbookName(r.title) : parseReleaseName(r.title, indexer.nameFormat)
           return {
+            kind,
             key: `${indexer.id}:${hash || r.guid || r.title}`,
             indexerId: indexer.id,
             indexerName: indexer.name,
@@ -614,6 +668,8 @@ class AudiobookFetchManager {
             release: { magnetUrl: r.magnetUrl || null, downloadUrl: r.downloadUrl || null, infoHash: hash || null, label: indexer.label }
           }
         })
+        if (indexer.kind === 'ebook') rows = rows.filter((r) => isEbookRelease(r.name))
+        if (!rows.length) continue
         const existing = new Set((await Database.audiobookFeedItemModel.findAll({ where: { key: rows.map((r) => r.key) }, attributes: ['key'] })).map((r) => r.key))
         // TorrentDay's list goes back months; only keep what is inside the window
         const oldest = Date.now() - FEED_KEEP_DAYS * 24 * 3600 * 1000
@@ -645,8 +701,9 @@ class AudiobookFetchManager {
    * which Jackett does not pass on. null = not classified yet (retried next check).
    */
   async classifyFeed(limit = 60) {
-    const indexers = Object.fromEntries(this.feedIndexers.map((i) => [i.id, i]))
-    const items = await Database.audiobookFeedItemModel.findAll({ where: { genres: null }, order: [['publishedAt', 'DESC']], limit })
+    const indexers = Object.fromEntries(this.feedIndexers.filter((i) => i.kind !== 'ebook').map((i) => [i.id, i]))
+    // Ebook rows get their genres from the Audible/Google lookup in enrichFeed
+    const items = await Database.audiobookFeedItemModel.findAll({ where: { genres: null, kind: 'audio' }, order: [['publishedAt', 'DESC']], limit })
     let classified = 0
     for (const item of items) {
       const indexer = indexers[item.indexerId]
@@ -681,24 +738,39 @@ class AudiobookFetchManager {
    * matches are kept (title words, plus the author when the name has one); misses are
    * remembered so they are not looked up again.
    */
-  async enrichFeed(limit = 80) {
+  async enrichFeed(limit = 150) {
     const items = await Database.audiobookFeedItemModel.findAll({ where: { info: null, language: 'en' }, order: [['publishedAt', 'DESC']], limit })
     let found = 0
     for (const item of items) {
       let info = { none: true }
       try {
-        const title = mainTitle(item.bookTitle).replace(/\b(series|books?)\s*\d+.*$/i, '').trim() || item.bookTitle
-        const results = (await BookFinder.audible.search(title, item.author || '', null, '', 15000)) || []
-        const wanted = new Set(tokens(title))
-        const lastNames = authorLastNames(item.author)
-        let best = null
-        for (const r of results.slice(0, 6)) {
-          const have = new Set(tokens(mainTitle(r.title)))
-          const shared = [...wanted].filter((t) => have.has(t)).length
-          const jaccard = shared / new Set([...wanted, ...have]).size || 0
-          const authorOk = !lastNames.length || lastNames.some((n) => tokens(r.author || '').includes(n))
-          const need = item.author ? 0.5 : 0.75
-          if (jaccard >= need && authorOk && (!best || jaccard > best.jaccard)) best = { r, jaccard }
+        const lookup = async (rawTitle, author) => {
+          const title = mainTitle(rawTitle).replace(/\b(series|books?)\s*\d+.*$/i, '').trim() || rawTitle
+          const results = (await BookFinder.audible.search(title, author || '', null, '', 15000)) || []
+          const wanted = new Set(tokens(title))
+          const lastNames = authorLastNames(author)
+          let best = null
+          for (const r of results.slice(0, 6)) {
+            const have = new Set(tokens(mainTitle(r.title)))
+            const shared = [...wanted].filter((t) => have.has(t)).length
+            const jaccard = shared / new Set([...wanted, ...have]).size || 0
+            const authorOk = !lastNames.length || lastNames.some((n) => tokens(r.author || '').includes(n))
+            const need = author ? 0.5 : 0.75
+            if (jaccard >= need && authorOk && (!best || jaccard > best.jaccard)) best = { r, jaccard }
+          }
+          return { best, title }
+        }
+        let { best, title } = await lookup(item.bookTitle, item.author)
+        if (item.kind === 'ebook' && !item.author) {
+          // Find where the author ends; keep the best guess for display even without a match
+          const splits = authorSplits(item.bookTitle)
+          for (const split of splits) {
+            if (best) break
+            ;({ best, title } = await lookup(split.title, split.author))
+            if (best) await item.update({ author: split.author, bookTitle: split.title })
+          }
+          // No match: the first split ("A and B" authors, else two words) is the likeliest
+          if (!best && splits[0]) await item.update({ author: splits[0].author, bookTitle: splits[0].title })
         }
         if (best) {
           const r = best.r
@@ -711,14 +783,26 @@ class AudiobookFetchManager {
             .replace(/&#39;|&rsquo;|&lsquo;/g, "'")
             .replace(/\s+/g, ' ')
             .trim()
-          info = { asin: r.asin, title: r.title, author: r.author || null, cover: r.cover || null, description: text.length > 600 ? text.slice(0, 597).replace(/\s+\S*$/, '') + '...' : text, narrator: r.narrator || null, duration: r.duration || 0 }
+          info = { asin: r.asin, title: r.title, author: r.author || null, cover: r.cover || null, description: text.length > 600 ? text.slice(0, 597).replace(/\s+\S*$/, '') + '...' : text, narrator: r.narrator || null, duration: r.duration || 0, genres: r.genres || [] }
           found++
+        } else if (item.kind === 'ebook' && Database.serverSettings?.googleBooksApiKey) {
+          // Ebooks without an audiobook edition: Google Books (needs an API key; the shared quota is always exhausted)
+          const g = ((await BookFinder.googleBooks.search(title, item.author || '', 15000)) || [])[0]
+          const have = new Set(tokens(mainTitle(g?.title || '')))
+          const shared = [...new Set(tokens(title))].filter((t) => have.has(t)).length
+          if (g && shared / new Set([...tokens(title), ...have]).size >= 0.5) {
+            const text = (g.description || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+            info = { title: g.title, author: g.author || null, cover: g.cover || null, description: text.length > 600 ? text.slice(0, 597).replace(/\s+\S*$/, '') + '...' : text, genres: (g.genres || []).map((x) => x.split(' / ').pop()) }
+            found++
+          }
         }
       } catch (error) {
         Logger.debug(`[AudiobookFetchManager] Feed lookup of "${item.bookTitle}" failed: ${error.message}`)
         continue // try again next time
       }
-      await item.update({ info })
+      const changes = { info }
+      if (item.kind === 'ebook') changes.genres = info.genres || []
+      await item.update(changes)
       await new Promise((resolve) => setTimeout(resolve, 300)) // be gentle with Audible
     }
     if (items.length) {
@@ -749,6 +833,133 @@ class AudiobookFetchManager {
   }
 
   //
+  // Ebooks from the feed: grab into a library picked at grab time, then the same
+  // seedbox -> staging -> library path as audiobooks, with the state kept on the feed row
+  //
+
+  /**
+   * @param {import('../models/AudiobookFeedItem')} item
+   * @param {string} libraryId
+   */
+  async grabEbook(item, libraryId) {
+    if (item.kind !== 'ebook') throw new Error('Not an ebook upload')
+    if (ACTIVE.includes(item.grabStatus)) throw new Error('Already being fetched')
+    const library = await Database.libraryModel.findByIdWithFolders(libraryId)
+    if (!library || library.mediaType !== 'book' || library.settings?.articlesLibrary) throw new Error('Choose a book library')
+    if (!library.libraryFolders?.[0]) throw new Error('That library has no folder')
+    const hash = await this.sendToDeluge({ ...item.release, title: item.name }, item.id)
+    await item.update({ grabStatus: 'grabbed', cleanupPending: false, grab: { libraryId, torrentHash: hash, torrentName: null, progress: 0, statusMessage: null } })
+    Logger.info(`[AudiobookFetchManager] Grabbed ebook "${item.name}" for library "${library.name}"`)
+    this.emitEbook(item)
+    this.startPolling()
+  }
+
+  emitEbook(item) {
+    SocketAuthority.adminEmitter('audiobook_feed_item_updated', item.toJSONForClient())
+  }
+
+  async setEbookStatus(item, grabStatus, statusMessage, extra = {}) {
+    const grab = { ...(item.grab || {}), statusMessage, ...extra }
+    if (item.grabStatus === grabStatus && JSON.stringify(item.grab) === JSON.stringify(grab)) return
+    await item.update({ grabStatus, grab })
+    this.emitEbook(item)
+  }
+
+  /**
+   * @param {import('../models/AudiobookFeedItem')} item
+   * @param {Object} [torrent] Deluge status
+   */
+  async pollEbook(item, torrent) {
+    const grab = item.grab || {}
+    if (item.cleanupPending && !ACTIVE.includes(item.grabStatus)) {
+      if (!torrent) return item.update({ cleanupPending: false })
+      if (torrent.state === 'Paused' && torrent.progress >= 100) {
+        await this.deluge.call('core.remove_torrent', [grab.torrentHash, true])
+        Logger.info(`[AudiobookFetchManager] Removed "${torrent.name}" from the seedbox after seeding`)
+        await item.update({ cleanupPending: false })
+      }
+      return
+    }
+    if (item.grabStatus === 'grabbed' || item.grabStatus === 'downloading') {
+      if (!torrent) return this.setEbookStatus(item, 'failed', 'Torrent is no longer on the seedbox')
+      if (torrent.progress >= 100) return this.setEbookStatus(item, 'syncing', 'Waiting for the seedbox sync', { torrentName: torrent.name, progress: 1 })
+      const message = torrent.state === 'Downloading' ? `${Math.round(torrent.progress)}%` : torrent.state
+      return this.setEbookStatus(item, 'downloading', message, { torrentName: torrent.name, progress: torrent.progress / 100 })
+    }
+    if (item.grabStatus === 'syncing' || item.grabStatus === 'importing') {
+      if (grab.torrentName && (await fs.pathExists(Path.join(this.config.stagingPath, grab.torrentName)))) await this.importEbook(item)
+    }
+  }
+
+  /**
+   * File the ebook as <Author>/<Title>/<Title> - <Author>.epub (the layout the ebook
+   * libraries already use) and scan it in; retail EPUBs carry their own metadata and cover.
+   *
+   * @param {import('../models/AudiobookFeedItem')} item
+   */
+  async importEbook(item) {
+    this.importing = this.importing || new Set()
+    if (this.importing.has(item.id)) return
+    this.importing.add(item.id)
+    try {
+      await this.setEbookStatus(item, 'importing', 'Filing into the library')
+      const grab = item.grab
+      const source = Path.join(this.config.stagingPath, grab.torrentName)
+      const stat = await fs.stat(source)
+      const files = stat.isDirectory() ? await this.walk(source) : [source]
+      const rank = (f) => EBOOK_EXT.indexOf(Path.extname(f).toLowerCase())
+      const books = files.filter((f) => rank(f) >= 0)
+      if (!books.length) throw new Error(`Release has no ebook file (${files.length} other files)`)
+      books.sort((a, b) => rank(a) - rank(b))
+      const file = books[0]
+
+      const library = await Database.libraryModel.findByIdWithFolders(grab.libraryId)
+      const folder = library?.libraryFolders?.[0]
+      if (!folder) throw new Error('Library not found')
+      const author = sanitizeFilename(((item.info?.author || item.author || 'Unknown Author').split(',')[0] || '').trim() || 'Unknown Author')
+      const title = sanitizeFilename(mainTitle(item.info?.title || item.bookTitle) || item.bookTitle || 'Unknown Title')
+      const authorDir = await this.existingDir(folder.path, author)
+      const dest = grab.importedPath || (await this.uniqueDest(Path.join(authorDir, title)))
+      await item.update({ grab: { ...item.grab, importedPath: dest } })
+      const target = Path.join(dest, `${title} - ${author}${Path.extname(file).toLowerCase()}`)
+      Watcher.addIgnoreDir(dest)
+      try {
+        await fs.ensureDir(dest)
+        if (!(await fs.pathExists(target))) await fs.move(file, target)
+        await this.fixOwnership(dest, folder.path)
+      } finally {
+        Watcher.removeIgnoreDir(dest)
+      }
+
+      let libraryItem = await Database.libraryItemModel.findOne({ where: { path: dest } })
+      if (!libraryItem) libraryItem = await LibraryItemScanner.scanPotentialNewLibraryItem(dest, library, folder, false)
+      if (!libraryItem) throw new Error(`Bookfire did not recognise ${Path.basename(dest)} as a book`)
+      if (Database.serverSettings?.googleBooksApiKey) {
+        // Fill in what the EPUB lacks (description, genres...) without replacing what it has
+        try {
+          const expanded = await Database.libraryItemModel.getExpandedById(libraryItem.id)
+          await Scanner.quickMatchLibraryItem(this.apiRouter, expanded, { provider: 'google', title: item.info?.title || item.bookTitle, author: item.info?.author || item.author, overrideCover: false, overrideDetails: false })
+        } catch (error) {
+          Logger.warn(`[AudiobookFetchManager] Google match for "${title}" failed: ${error.message}`)
+        }
+      }
+
+      if (await fs.pathExists(source)) await fs.remove(source)
+      let cleanupPending = false
+      if (item.release?.label === 'torrentday-arr') cleanupPending = true
+      else await this.deluge.call('core.remove_torrent', [grab.torrentHash, true]).catch((e) => Logger.warn(`[AudiobookFetchManager] Could not remove torrent: ${e.message}`))
+      await item.update({ cleanupPending })
+      await this.setEbookStatus(item, 'done', `Filed in ${library.name}`, { libraryItemId: libraryItem.id })
+      Logger.info(`[AudiobookFetchManager] Imported ebook "${item.name}" into ${target}`)
+    } catch (error) {
+      Logger.error(`[AudiobookFetchManager] Import of ebook "${item.name}" failed:`, error)
+      await this.setEbookStatus(item, 'failed', `Import failed: ${error.message}`)
+    } finally {
+      this.importing.delete(item.id)
+    }
+  }
+
+  //
   // Polling: seedbox progress, staging arrival, import, seedbox cleanup
   //
 
@@ -770,9 +981,12 @@ class AudiobookFetchManager {
       const requests = await Database.audiobookRequestModel.findAll({
         where: { [Op.or]: [{ status: ACTIVE }, { cleanupPending: true }] }
       })
-      if (!requests.length) return this.stopPolling()
+      const ebookGrabs = await Database.audiobookFeedItemModel.findAll({
+        where: { [Op.or]: [{ grabStatus: ACTIVE }, { cleanupPending: true }] }
+      })
+      if (!requests.length && !ebookGrabs.length) return this.stopPolling()
 
-      const hashes = requests.map((r) => r.torrentHash).filter(Boolean)
+      const hashes = [...requests.map((r) => r.torrentHash), ...ebookGrabs.map((i) => i.grab?.torrentHash)].filter(Boolean)
       let torrents = {}
       try {
         torrents = hashes.length ? await this.deluge.call('core.get_torrents_status', [{ id: hashes }, ['name', 'state', 'progress', 'ratio', 'download_payload_rate', 'eta', 'total_wanted']]) : {}
@@ -786,6 +1000,13 @@ class AudiobookFetchManager {
           await this.pollRequest(request, torrents[request.torrentHash])
         } catch (error) {
           Logger.error(`[AudiobookFetchManager] Poll of "${request.edition?.title}" failed:`, error)
+        }
+      }
+      for (const item of ebookGrabs) {
+        try {
+          await this.pollEbook(item, torrents[item.grab?.torrentHash])
+        } catch (error) {
+          Logger.error(`[AudiobookFetchManager] Poll of ebook "${item.bookTitle}" failed:`, error)
         }
       }
     } finally {

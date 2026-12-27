@@ -43,9 +43,26 @@ class AudiobookFetchController {
    * enabled: Audible editions can be chosen (any user); canFetch: releases can be searched/grabbed (admins).
    * Not behind a middleware so the wish list page can always ask.
    */
-  static getConfig(req, res) {
+  static async getConfig(req, res) {
     const enabled = AudiobookFetchManager.enabled
-    res.json({ enabled, canFetch: enabled && req.user.isAdminOrUp, libraryIds: enabled ? AudiobookFetchManager.config.libraryIds : [] })
+    const json = { enabled, canFetch: enabled && req.user.isAdminOrUp, libraryIds: enabled ? AudiobookFetchManager.config.libraryIds : [] }
+    if (json.canFetch) {
+      // Where feed ebooks may go: libraries that hold more ebooks than audiobooks
+      try {
+        const [rows] = await Database.sequelize.query(`
+          SELECT li.libraryId,
+                 SUM(b.ebookFile IS NOT NULL) AS ebooks,
+                 SUM(COALESCE(json_array_length(b.audioFiles), 0) > 0) AS audiobooks
+          FROM libraryItems li JOIN books b ON li.mediaType = 'book' AND li.mediaId = b.id
+          WHERE li.isMissing = 0
+          GROUP BY li.libraryId`)
+        json.ebookLibraryIds = rows.filter((r) => r.ebooks > r.audiobooks).map((r) => r.libraryId)
+        json.nonEmptyLibraryIds = rows.map((r) => r.libraryId)
+      } catch (error) {
+        Logger.error('[AudiobookFetchController] Ebook library lookup failed:', error)
+      }
+    }
+    res.json(json)
   }
 
   /**
@@ -231,7 +248,7 @@ class AudiobookFetchController {
    * Newest uploads from the feed indexers, with an "already in a library" check
    */
   static async getFeed(req, res) {
-    const where = {}
+    const where = { kind: req.query.kind === 'ebook' ? 'ebook' : 'audio' }
     if (req.query.showForeign !== '1') where.language = 'en'
     if (req.query.showDismissed !== '1') where.dismissed = false
     const q = (req.query.q || '').toString().trim()
@@ -241,7 +258,9 @@ class AudiobookFetchController {
     try {
       const probes = items.map((i) => ({ title: i.bookTitle, author: i.author }))
       await WishlistController.attachLibraryMatches(probes, req.user)
-      items.forEach((i, n) => (i.libraryMatches = probes[n].libraryMatches))
+      // Owning the book in the other format does not count (an audiobook does not hide the ebook)
+      const hasFormat = (m) => (where.kind === 'ebook' ? m.hasEbook : m.hasAudio)
+      items.forEach((i, n) => (i.libraryMatches = (probes[n].libraryMatches || []).filter(hasFormat)))
     } catch (error) {
       Logger.error('[AudiobookFetchController] Feed library match failed:', error)
     }
@@ -307,6 +326,22 @@ class AudiobookFetchController {
       res.json({ item: item.toJSONForClient(), request: request.toJSONForClient() })
     } catch (error) {
       Logger.error('[AudiobookFetchController] Feed grab failed:', error)
+      res.status(400).json({ error: error.message })
+    }
+  }
+
+  /**
+   * POST: /api/audiobook-fetch/feed/:id/grab-ebook  body: { libraryId }
+   * Grab an ebook upload into the chosen library
+   */
+  static async grabFeedEbook(req, res) {
+    const item = await Database.audiobookFeedItemModel.findByPk(req.params.id)
+    if (!item) return res.status(404).json({ error: 'Not found' })
+    try {
+      await AudiobookFetchManager.grabEbook(item, req.body?.libraryId)
+      res.json({ item: item.toJSONForClient() })
+    } catch (error) {
+      Logger.error('[AudiobookFetchController] Ebook grab failed:', error)
       res.status(400).json({ error: error.message })
     }
   }
