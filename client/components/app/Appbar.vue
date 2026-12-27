@@ -38,11 +38,14 @@
 
         <nuxt-link to="/wishlist" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex items-center justify-center mx-1">
           <ui-tooltip :text="$strings.HeaderWishList || 'Wish List'" direction="bottom" class="flex items-center">
-            <span class="material-symbols text-2xl" aria-label="Wish List" role="button">bookmark</span>
+            <span class="relative flex items-center">
+              <span class="material-symbols text-2xl" aria-label="Wish List" role="button">bookmark</span>
+              <span v-if="userIsAdminOrUp && wishlistCount" class="absolute -top-1.5 -right-2 min-w-4 h-4 px-1 rounded-full bg-error text-white text-xxs font-semibold leading-4 text-center pointer-events-none" :aria-label="`${wishlistCount} books in wish list`">{{ wishlistCount > 99 ? '99+' : wishlistCount }}</span>
+            </span>
           </ui-tooltip>
         </nuxt-link>
 
-        <nuxt-link to="/to-read" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex items-center justify-center mx-1">
+        <nuxt-link to="/to-read" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex md:hidden items-center justify-center mx-1">
           <ui-tooltip :text="$strings.HeaderToReadList" direction="bottom" class="flex items-center">
             <span class="material-symbols text-2xl" aria-label="To-Read List" role="button">bookmarks</span>
           </ui-tooltip>
@@ -132,7 +135,18 @@ export default {
       showProfileDropdown: false,
       showApplyTagsModal: false,
       showMoveLibraryModal: false,
-      singleMoveItem: null
+      singleMoveItem: null,
+      wishlistCount: 0
+    }
+  },
+  watch: {
+    // Refresh after leaving the wish list page (items added/removed/fulfilled)
+    // and when the user loads, since the app bar can mount before it
+    '$route.name'() {
+      this.loadWishlistCount()
+    },
+    userIsAdminOrUp() {
+      this.loadWishlistCount()
     }
   },
   computed: {
@@ -252,6 +266,18 @@ export default {
     }
   },
   methods: {
+    async loadWishlistCount() {
+      if (!this.userIsAdminOrUp) {
+        this.wishlistCount = 0
+        return
+      }
+      try {
+        const data = await this.$axios.$get('/api/wishlist/count')
+        this.wishlistCount = data.count || 0
+      } catch (error) {
+        console.error('Failed to load wish list count', error)
+      }
+    },
     requestBatchQuickEmbed() {
       const payload = {
         message: this.$strings.MessageConfirmQuickEmbed,
@@ -512,6 +538,7 @@ export default {
       }
     }
     document.addEventListener('click', this.handleClickOutside)
+    this.loadWishlistCount()
   },
   beforeDestroy() {
     this.$eventBus.$off('bookshelf-total-entities', this.setBookshelfTotalEntities)

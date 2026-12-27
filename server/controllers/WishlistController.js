@@ -10,7 +10,93 @@ const Database = require('../Database')
  * @typedef {import('express').Response} Response
  */
 
+/**
+ * Normalize a title for loose comparison: lowercase, strip accents, drop a
+ * leading article and punctuation.
+ */
+function normalizeTitle(title) {
+  return (title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/^(the|a|an) /, '')
+}
+
+/** Title variants: full title, plus the main title before a subtitle/series note */
+function titleKeys(title) {
+  const keys = new Set([normalizeTitle(title)])
+  const main = (title || '').split(/:| - | \(|\[/)[0]
+  keys.add(normalizeTitle(main))
+  keys.delete('')
+  return [...keys]
+}
+
+/** Name tokens of 3+ letters, so "Clarke, Arthur C." and "Arthur C. Clarke" overlap */
+function authorTokens(author) {
+  return new Set(
+    (author || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .filter((t) => t.length >= 3 && t !== 'and')
+  )
+}
+
 class WishlistController {
+  /**
+   * Best-effort check of whether each wishlist item already exists in a library
+   * the user can access: the title (or main title) must match exactly after
+   * normalization, and if the wishlist item has an author, at least one name
+   * token must be shared. Sets item.libraryMatches = [{ libraryItemId, libraryId, libraryName, title }]
+   *
+   * @param {Object[]} items wishlist item JSON
+   * @param {import('../models/User')} user
+   */
+  static async attachLibraryMatches(items, user) {
+    if (!items.length) return
+    const [rows] = await Database.sequelize.query(`
+      SELECT li.id AS libraryItemId, li.libraryId, l.name AS libraryName, b.title, b.subtitle,
+             GROUP_CONCAT(a.name, '|') AS authors
+      FROM libraryItems li
+      JOIN books b ON li.mediaType = 'book' AND li.mediaId = b.id
+      JOIN libraries l ON l.id = li.libraryId
+      LEFT JOIN bookAuthors ba ON ba.bookId = b.id
+      LEFT JOIN authors a ON a.id = ba.authorId
+      WHERE li.isMissing = 0
+      GROUP BY li.id`)
+
+    const byTitle = new Map()
+    for (const row of rows) {
+      if (!user.checkCanAccessLibrary(row.libraryId)) continue
+      for (const key of titleKeys(row.title)) {
+        if (!byTitle.has(key)) byTitle.set(key, [])
+        byTitle.get(key).push(row)
+      }
+    }
+
+    for (const item of items) {
+      const wantedAuthor = authorTokens(item.author)
+      const seen = new Set()
+      const matches = []
+      for (const key of titleKeys(item.title)) {
+        for (const row of byTitle.get(key) || []) {
+          if (seen.has(row.libraryItemId)) continue
+          if (wantedAuthor.size) {
+            const have = authorTokens(row.authors)
+            if (![...wantedAuthor].some((t) => have.has(t))) continue
+          }
+          seen.add(row.libraryItemId)
+          matches.push({ libraryItemId: row.libraryItemId, libraryId: row.libraryId, libraryName: row.libraryName, title: row.title })
+        }
+      }
+      item.libraryMatches = matches
+    }
+  }
+
   /**
    * GET: /api/wishlist
    * Get all wishlist items for the current user
@@ -40,10 +126,35 @@ class WishlistController {
         order: [['createdAt', 'DESC']]
       })
 
-      res.json({ wishlistItems: wishlistItems.map(item => item.toJSON()) })
+      const json = wishlistItems.map((item) => item.toJSON())
+      try {
+        await WishlistController.attachLibraryMatches(json, req.user)
+      } catch (error) {
+        // Matching is a nicety; never fail the wishlist over it
+        Logger.error('[WishlistController] Library match failed:', error)
+      }
+      res.json({ wishlistItems: json })
     } catch (error) {
       Logger.error(`[WishlistController] Error getting wishlist items for user ${req.user.id}:`, error)
       res.status(500).json({ error: 'Failed to get wishlist items' })
+    }
+  }
+
+  /**
+   * GET: /api/wishlist/count
+   * Number of wishlist items (all users for admins, own items otherwise)
+   *
+   * @param {WishlistControllerRequest} req
+   * @param {Response} res
+   */
+  static async getWishlistCount(req, res) {
+    try {
+      const where = req.user.isAdminOrUp ? {} : { userId: req.user.id }
+      const count = await Database.wishlistItemModel.count({ where })
+      res.json({ count })
+    } catch (error) {
+      Logger.error(`[WishlistController] Error counting wishlist items for user ${req.user.id}:`, error)
+      res.status(500).json({ error: 'Failed to count wishlist items' })
     }
   }
 

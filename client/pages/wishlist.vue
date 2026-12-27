@@ -71,7 +71,12 @@
                   </div>
                 </td>
                 <td class="px-2 py-3 w-40">
-                  <h3 class="font-medium text-white text-sm leading-tight truncate" :title="item.title">{{ item.title }}</h3>
+                  <div class="flex items-center min-w-0">
+                    <h3 class="font-medium text-white text-sm leading-tight truncate" :title="item.title">{{ item.title }}</h3>
+                    <nuxt-link v-if="item.libraryMatches && item.libraryMatches.length" :to="`/item/${item.libraryMatches[0].libraryItemId}`" class="ml-1 shrink-0 flex items-center text-success hover:text-white" :title="'In library: ' + item.libraryMatches.map((m) => m.libraryName).join(', ')">
+                      <span class="material-symbols text-base" aria-label="Already in a library">check_circle</span>
+                    </nuxt-link>
+                  </div>
                 </td>
                 <td class="px-2 py-3 w-28">
                   <p class="text-sm text-gray-300 truncate" :title="item.author || 'Unknown Author'">{{ item.author || 'Unknown Author' }}</p>
