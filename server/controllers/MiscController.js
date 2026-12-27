@@ -3,6 +3,7 @@ const Path = require('path')
 const { Request, Response } = require('express')
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
+const requestIp = require('../libs/requestIp')
 const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
 const Watcher = require('../Watcher')
@@ -80,7 +81,8 @@ class MiscController {
 
     await fs.ensureDir(outputDirectory)
 
-    Logger.info(`Uploading ${files.length} files to`, outputDirectory)
+    const fileNames = files.map((f) => f.name).join(', ')
+    Logger.info(`[MiscController] User "${req.user.username}" (${req.user.id}) from ip ${requestIp.getClientIp(req)} uploading ${files.length} file(s) to library "${library.name}": ${outputDirectory} [${fileNames}]`)
 
     for (const file of files) {
       const path = Path.join(outputDirectory, sanitizeFilename(file.name))
@@ -91,7 +93,7 @@ class MiscController {
           return true
         })
         .catch((error) => {
-          Logger.error('Failed to move file', path, error)
+          Logger.error(`[MiscController] Upload by "${req.user.username}" failed to move file`, path, error)
           return false
         })
     }
