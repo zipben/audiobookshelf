@@ -269,6 +269,8 @@ class AudiobookFetchManager {
       const queryInterface = Database.sequelize.getQueryInterface()
       const columns = await queryInterface.describeTable('audiobookRequests')
       if (!columns.extras) await queryInterface.addColumn('audiobookRequests', 'extras', { type: DataTypes.JSON })
+      const feedColumns = await queryInterface.describeTable('audiobookFeedItems').catch(() => null)
+      if (feedColumns && !feedColumns.info) await queryInterface.addColumn('audiobookFeedItems', 'info', { type: DataTypes.JSON })
     } catch (error) {
       Logger.error('[AudiobookFetchManager] Could not update the audiobookRequests table:', error.message)
     }
@@ -600,13 +602,16 @@ class AudiobookFetchManager {
           }
         })
         const existing = new Set((await Database.audiobookFeedItemModel.findAll({ where: { key: rows.map((r) => r.key) }, attributes: ['key'] })).map((r) => r.key))
-        const fresh = rows.filter((r) => !existing.has(r.key))
+        // TorrentDay's list goes back months; only keep what is inside the window
+        const oldest = Date.now() - FEED_KEEP_DAYS * 24 * 3600 * 1000
+        const fresh = rows.filter((r) => !existing.has(r.key) && r.publishedAt.getTime() >= oldest)
         if (fresh.length) await Database.audiobookFeedItemModel.bulkCreate(fresh)
         added += fresh.length
       }
       const cutoff = new Date(Date.now() - FEED_KEEP_DAYS * 24 * 3600 * 1000)
       await Database.audiobookFeedItemModel.destroy({ where: { publishedAt: { [Op.lt]: cutoff }, requestId: null } })
       await this.saveState({ feedCheckedAt: new Date().toISOString() })
+      await this.enrichFeed()
       if (added) {
         Logger.info(`[AudiobookFetchManager] Feed: ${added} new upload(s)`)
         SocketAuthority.adminEmitter('audiobook_feed_updated', { added })
@@ -617,6 +622,57 @@ class AudiobookFetchManager {
       this.feedChecking = false
     }
     return added
+  }
+
+  /**
+   * Look feed uploads up on Audible for a cover and a short description. Only confident
+   * matches are kept (title words, plus the author when the name has one); misses are
+   * remembered so they are not looked up again.
+   */
+  async enrichFeed(limit = 80) {
+    const items = await Database.audiobookFeedItemModel.findAll({ where: { info: null, language: 'en' }, order: [['publishedAt', 'DESC']], limit })
+    let found = 0
+    for (const item of items) {
+      let info = { none: true }
+      try {
+        const title = mainTitle(item.bookTitle).replace(/\b(series|books?)\s*\d+.*$/i, '').trim() || item.bookTitle
+        const results = (await BookFinder.audible.search(title, item.author || '', null, '', 15000)) || []
+        const wanted = new Set(tokens(title))
+        const lastNames = authorLastNames(item.author)
+        let best = null
+        for (const r of results.slice(0, 6)) {
+          const have = new Set(tokens(mainTitle(r.title)))
+          const shared = [...wanted].filter((t) => have.has(t)).length
+          const jaccard = shared / new Set([...wanted, ...have]).size || 0
+          const authorOk = !lastNames.length || lastNames.some((n) => tokens(r.author || '').includes(n))
+          const need = item.author ? 0.5 : 0.75
+          if (jaccard >= need && authorOk && (!best || jaccard > best.jaccard)) best = { r, jaccard }
+        }
+        if (best) {
+          const r = best.r
+          const text = (r.description || '')
+            .replace(/<br\s*\/?>|<\/p>/gi, ' ')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&nbsp;/g, ' ')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;|&rsquo;|&lsquo;/g, "'")
+            .replace(/\s+/g, ' ')
+            .trim()
+          info = { asin: r.asin, title: r.title, author: r.author || null, cover: r.cover || null, description: text.length > 600 ? text.slice(0, 597).replace(/\s+\S*$/, '') + '...' : text, narrator: r.narrator || null, duration: r.duration || 0 }
+          found++
+        }
+      } catch (error) {
+        Logger.debug(`[AudiobookFetchManager] Feed lookup of "${item.bookTitle}" failed: ${error.message}`)
+        continue // try again next time
+      }
+      await item.update({ info })
+      await new Promise((resolve) => setTimeout(resolve, 300)) // be gentle with Audible
+    }
+    if (items.length) {
+      Logger.info(`[AudiobookFetchManager] Feed: looked up ${items.length} upload(s) on Audible, ${found} matched`)
+      if (found) SocketAuthority.adminEmitter('audiobook_feed_updated', { enriched: found })
+    }
   }
 
   /**

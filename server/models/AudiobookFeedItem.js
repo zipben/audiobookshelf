@@ -42,6 +42,8 @@ class AudiobookFeedItem extends Model {
     this.dismissed
     /** @type {UUIDV4} audiobookRequest created when it was grabbed */
     this.requestId
+    /** @type {{asin, cover, description, narrator, duration}|{none:true}|null} Audible lookup; null = not looked up yet */
+    this.info
     /** @type {Date} */
     this.createdAt
   }
@@ -82,7 +84,8 @@ class AudiobookFeedItem extends Model {
           type: DataTypes.BOOLEAN,
           defaultValue: false
         },
-        requestId: DataTypes.UUID
+        requestId: DataTypes.UUID,
+        info: DataTypes.JSON
       },
       {
         sequelize,
@@ -109,6 +112,7 @@ class AudiobookFeedItem extends Model {
       publishedAt: this.publishedAt,
       dismissed: this.dismissed,
       requestId: this.requestId,
+      info: this.info && !this.info.none ? this.info : null,
       createdAt: this.createdAt
     }
   }

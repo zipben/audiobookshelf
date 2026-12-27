@@ -22,7 +22,11 @@
       <p v-if="!loading && hiddenOwned && !showOwned" class="text-xs text-gray-500 mb-2">{{ hiddenOwned }} upload{{ hiddenOwned === 1 ? '' : 's' }} of books you already own hidden.</p>
 
       <div v-if="items.length" class="bg-primary/20 rounded-lg overflow-hidden">
-        <div v-for="item in items" :key="item.id" class="flex items-center px-3 py-2 border-b border-gray-600/50 last:border-b-0" :class="{ 'opacity-50': item.dismissed }">
+        <div v-for="item in items" :key="item.id" class="flex items-start px-3 py-3 border-b border-gray-600/50 last:border-b-0" :class="{ 'opacity-50': item.dismissed }">
+          <div class="w-16 h-16 shrink-0 mr-3 rounded overflow-hidden bg-white/5 flex items-center justify-center">
+            <img v-if="item.info && item.info.cover" :src="item.info.cover" class="w-full h-full object-cover" loading="lazy" />
+            <span v-else class="material-symbols text-3xl text-white/20">headphones</span>
+          </div>
           <div class="flex-grow min-w-0">
             <div class="flex items-center min-w-0">
               <p class="text-sm font-medium text-white truncate" :title="item.name">{{ item.bookTitle }}</p>
@@ -31,12 +35,13 @@
                 <span class="material-symbols text-base">check_circle</span>
               </nuxt-link>
             </div>
-            <p class="text-xs text-gray-300 truncate">{{ item.author || '' }}</p>
+            <p class="text-xs text-gray-300 truncate">{{ displayAuthor(item) }}<span v-if="item.info && item.info.narrator" class="text-gray-400">{{ displayAuthor(item) ? ' · ' : '' }}Narrated by {{ item.info.narrator }}</span><span v-if="item.info && item.info.duration" class="text-gray-400"> · {{ runtime(item.info.duration) }}</span></p>
             <p class="text-xs text-gray-500 truncate" :title="item.name">
               <span class="px-1 rounded mr-1" :class="item.lastResort ? 'bg-orange-600/40 text-orange-200' : 'bg-white/10 text-gray-300'">{{ item.indexerName }}{{ item.lastResort ? ' · last resort' : '' }}</span>
               <span v-if="item.format">{{ item.format }}<span v-if="item.bitrate"> {{ item.bitrate }}</span> · </span>{{ size(item.size) }} · {{ item.seeders }} seeders · {{ ago(item.publishedAt) }}
               <span v-if="item.language !== 'en'"> · non-English?</span>
             </p>
+            <p v-if="item.info && item.info.description" class="text-xs text-gray-400 mt-1 cursor-pointer" :style="expanded[item.id] ? '' : clampStyle" :title="expanded[item.id] ? '' : 'Click to read more'" @click="$set(expanded, item.id, !expanded[item.id])">{{ item.info.description }}</p>
           </div>
           <div class="shrink-0 flex items-center space-x-2 pl-3">
             <nuxt-link v-if="item.requestId" to="/wishlist" class="text-xs text-green-400 hover:underline">Grabbed</nuxt-link>
@@ -75,6 +80,8 @@ export default {
       fetchLibraryIds: [],
       libraries: [],
       editionModal: { show: false, book: null },
+      expanded: {},
+      clampStyle: 'display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;',
       grabbingItem: null
     }
   },
@@ -94,6 +101,13 @@ export default {
       if (!bytes) return '?'
       const gb = bytes / 1024 ** 3
       return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`
+    },
+    displayAuthor(item) {
+      return item.author || item.info?.author || ''
+    },
+    runtime(min) {
+      const h = Math.floor(min / 60)
+      return h ? `${h}h ${min % 60}m` : `${min}m`
     },
     ago(date) {
       const min = Math.round((Date.now() - new Date(date).getTime()) / 60000)
@@ -144,7 +158,9 @@ export default {
     },
     startGrab(item) {
       this.grabbingItem = item
-      this.editionModal = { show: true, book: { title: item.bookTitle, author: item.author || '' } }
+      // The Audible match (when there is one) makes a cleaner edition search than the release name
+      const title = item.info?.title || item.bookTitle
+      this.editionModal = { show: true, book: { title, author: this.displayAuthor(item) } }
     },
     async onEditionChosen({ request }) {
       const item = this.grabbingItem
