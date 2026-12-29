@@ -18,6 +18,9 @@ const { toNumber } = require('../utils/index')
  * @typedef {RequestWithUser & RequestEntityObject} UserControllerRequest
  */
 
+/** Fields a user who is not an admin can change on their own account */
+const SELF_UPDATABLE_KEYS = ['displayName']
+
 class UserController {
   constructor() {}
 
@@ -151,7 +154,8 @@ class UserController {
       permissions,
       bookmarks: [],
       extraData: {
-        seriesHideFromContinueListening: []
+        seriesHideFromContinueListening: [],
+        newBooksEmail: req.body.newBooksEmail === true && !!req.body.email
       }
     }
 
@@ -178,7 +182,8 @@ class UserController {
   async update(req, res) {
     Logger.info('[UserController] Update request:', {
       params: req.params,
-      body: req.body,
+      // Names only, the values can include a password
+      fields: Object.keys(req.body),
       user: req.user?.username,
       reqUser: req.reqUser?.username
     })
@@ -191,6 +196,16 @@ class UserController {
     } else if (user.isRoot) {
       // Root user cannot update type
       delete req.body.type
+    }
+
+    // Non-admins can only reach this for their own account. Anything that affects access (type, permissions,
+    // libraries, active state, password) is admin only. Passwords are changed with PATCH /api/me/password.
+    if (!req.user.isAdminOrUp) {
+      const blockedKeys = Object.keys(req.body).filter((key) => !SELF_UPDATABLE_KEYS.includes(key))
+      if (blockedKeys.length) {
+        Logger.warn(`[UserController] Non-admin user "${req.user.username}" attempted to update "${blockedKeys.join(', ')}"`)
+        return res.sendStatus(403)
+      }
     }
 
     const updatePayload = req.body
@@ -216,6 +231,14 @@ class UserController {
     }
     if (updatePayload.permissions && typeof updatePayload.permissions !== 'object') {
       return res.status(400).send('Invalid permissions')
+    }
+    if (updatePayload.newBooksEmail !== undefined) {
+      if (typeof updatePayload.newBooksEmail !== 'boolean') {
+        return res.status(400).send('Invalid newBooksEmail value')
+      }
+      if (updatePayload.newBooksEmail && !updatePayload.email && !user.email) {
+        return res.status(400).send('Add an email address to send new books emails')
+      }
     }
 
     let hasUpdates = false
@@ -294,6 +317,9 @@ class UserController {
 
     if (updatePayload.email && updatePayload.email !== user.email) {
       user.email = updatePayload.email
+      hasUpdates = true
+    }
+    if (updatePayload.newBooksEmail !== undefined && user.setNewBooksEmail(updatePayload.newBooksEmail)) {
       hasUpdates = true
     }
     if (updatePayload.type && updatePayload.type !== user.type) {
@@ -499,6 +525,9 @@ class UserController {
       // Continue to next middleware
     } else if (!req.user.isAdminOrUp && req.user.id !== req.params.id) {
       // For non-GET requests, require admin or self
+      return res.sendStatus(403)
+    } else if (!req.user.isAdminOrUp && !(req.method === 'PATCH' && req.path === `/users/${req.params.id}`)) {
+      // On their own account, non-admins can only use the update endpoint, which limits the fields they can change
       return res.sendStatus(403)
     }
 
