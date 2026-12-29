@@ -27,6 +27,14 @@
           <ui-dropdown v-model="selectedLanguage" :items="$languageCodeOptions" small class="max-w-48" @input="updateLocalLanguage" />
         </div>
 
+        <div v-if="user.newBooksEmail" class="flex items-center py-2 px-1">
+          <div class="grow">
+            <p>New books email</p>
+            <p class="text-sm text-gray-300">Sent to {{ user.email }}</p>
+          </div>
+          <ui-btn small :loading="unsubscribing" @click="unsubscribeNewBooks">Unsubscribe</ui-btn>
+        </div>
+
         <div class="w-full h-px bg-white/10 my-4" />
 
         <p v-if="showChangePasswordForm" class="mb-4 text-lg">{{ $strings.HeaderChangePassword }}</p>
@@ -142,6 +150,7 @@ export default {
       confirmPassword: null,
       changingPassword: false,
       loggingOut: false,
+      unsubscribing: false,
       authSessions: [],
       authSessionsPage: 0,
       authSessionsNumPages: 0,
@@ -316,6 +325,19 @@ export default {
     },
     ereaderDevicesUpdated(ereaderDevices) {
       this.ereaderDevices = ereaderDevices
+    },
+    async unsubscribeNewBooks() {
+      this.unsubscribing = true
+      try {
+        await this.$axios.$post('/api/me/new-books-email/unsubscribe')
+        this.$store.commit('user/setUser', { ...this.user, newBooksEmail: false })
+        this.$toast.success('You will no longer get new book emails')
+      } catch (error) {
+        console.error('Failed to unsubscribe', error)
+        this.$toast.error('Failed to unsubscribe')
+      } finally {
+        this.unsubscribing = false
+      }
     },
     async submitDisplayName() {
       try {

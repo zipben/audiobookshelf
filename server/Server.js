@@ -42,6 +42,7 @@ const ShareManager = require('./managers/ShareManager')
 const ReadAlongManager = require('./managers/ReadAlongManager')
 const AudiobookFetchManager = require('./managers/AudiobookFetchManager')
 const ArticleManager = require('./managers/ArticleManager')
+const NewBooksDigestManager = require('./managers/NewBooksDigestManager')
 const LibraryScanner = require('./scanner/LibraryScanner')
 
 //Import the main Passport and Express-Session library
@@ -173,6 +174,7 @@ class Server {
     await ReadAlongManager.init()
     await AudiobookFetchManager.init(this.apiRouter)
     ArticleManager.init()
+    NewBooksDigestManager.init()
     await this.backupManager.init()
     await RssFeedManager.init()
 

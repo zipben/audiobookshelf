@@ -36,6 +36,15 @@
             </div>
           </div>
 
+          <div class="flex items-center py-2 px-2">
+            <ui-toggle-switch labeledBy="new-books-email-toggle" v-model="newUser.newBooksEmail" :disabled="!newUser.email" />
+            <div class="pl-4">
+              <p id="new-books-email-toggle">Send new books email</p>
+              <p v-if="!newUser.email" class="text-xs text-gray-300">Add an email address first</p>
+              <p v-else-if="account && account.newBooksEmailOptOutAt" class="text-xs text-warning">Unsubscribed on {{ $formatDate(account.newBooksEmailOptOutAt, dateFormat) }}</p>
+            </div>
+          </div>
+
           <div v-if="!isEditingRoot && newUser.permissions" class="w-full border-t border-b border-black-200 py-2 px-3 mt-4">
             <p class="text-lg mb-2 font-semibold">{{ $strings.HeaderPermissions }}</p>
             <div class="flex items-center my-2 max-w-md">
@@ -165,6 +174,9 @@ export default {
     }
   },
   computed: {
+    dateFormat() {
+      return this.$store.getters['getServerSetting']('dateFormat')
+    },
     show: {
       get() {
         return this.value
@@ -291,6 +303,8 @@ export default {
         return
       }
 
+      if (!this.newUser.email) this.newUser.newBooksEmail = false
+
       if (this.isNew) {
         this.submitCreateAccount()
       } else {
@@ -380,6 +394,7 @@ export default {
           password: this.account.password,
           type: this.account.type,
           isActive: this.account.isActive,
+          newBooksEmail: !!this.account.newBooksEmail,
           permissions: { ...this.account.permissions },
           librariesAccessible: [...(this.account.librariesAccessible || [])],
           itemTagsSelected: [...(this.account.itemTagsSelected || [])]
@@ -392,6 +407,7 @@ export default {
           displayName: null,
           type: 'user',
           isActive: true,
+          newBooksEmail: false,
           permissions: {
             download: true,
             update: false,

@@ -113,6 +113,8 @@
       </div>
     </app-settings-content>
 
+    <widgets-new-books-digest-settings />
+
     <modals-emails-e-reader-device-modal v-model="showEReaderDeviceModal" :users="users" :existing-devices="existingEReaderDevices" :ereader-device="selectedEReaderDevice" @update="ereaderDevicesUpdated" :loadUsers="loadUsers" />
   </div>
 </template>

@@ -576,6 +576,28 @@ class User extends Model {
   get authOpenIDSub() {
     return this.extraData?.authOpenIDSub || null
   }
+  /** @type {boolean} - opted in to the new books email, set by an admin */
+  get newBooksEmail() {
+    return !!this.extraData?.newBooksEmail
+  }
+
+  /**
+   * Turn the new books email on or off. Does not save.
+   *
+   * @param {boolean} enabled
+   * @param {boolean} [byUser=false] - the user turned it off themselves
+   * @returns {boolean} true if changed
+   */
+  setNewBooksEmail(enabled, byUser = false) {
+    if (this.newBooksEmail === enabled) return false
+    this.extraData = {
+      ...this.extraData,
+      newBooksEmail: enabled,
+      newBooksEmailOptOutAt: !enabled && byUser ? Date.now() : null
+    }
+    this.changed('extraData', true)
+    return true
+  }
 
   /**
    * User data for clients
@@ -632,7 +654,9 @@ class User extends Model {
       permissions: permissions,
       librariesAccessible: [...librariesAccessible],
       itemTagsSelected: [...itemTagsSelected],
-      hasOpenIDLink: !!this.authOpenIDSub
+      hasOpenIDLink: !!this.authOpenIDSub,
+      newBooksEmail: this.newBooksEmail,
+      newBooksEmailOptOutAt: this.extraData?.newBooksEmailOptOutAt || null
     }
     if (minimal) {
       delete json.mediaProgress

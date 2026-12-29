@@ -1,6 +1,7 @@
 const express = require('express')
 const ShareController = require('../controllers/ShareController')
 const SessionController = require('../controllers/SessionController')
+const EmailController = require('../controllers/EmailController')
 
 class PublicRouter {
   constructor(playbackSessionManager) {
@@ -18,6 +19,8 @@ class PublicRouter {
     this.router.get('/share/:slug/cover', ShareController.getMediaItemShareCoverImage.bind(this))
     this.router.get('/share/:slug/download', ShareController.downloadMediaItemShare.bind(this))
     this.router.patch('/share/:slug/progress', ShareController.updateMediaItemShareProgress.bind(this))
+    this.router.get('/unsubscribe/new-books', EmailController.unsubscribeNewBooks.bind(this))
+    this.router.post('/unsubscribe/new-books', EmailController.unsubscribeNewBooks.bind(this))
     this.router.get('/session/:id/track/:index', SessionController.getTrack.bind(this))
   }
 }

@@ -591,6 +591,21 @@ class MeController {
   }
 
   /**
+   * POST: /api/me/new-books-email/unsubscribe
+   * Users can turn the new books email off, only an admin can turn it on
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async unsubscribeNewBooksEmail(req, res) {
+    if (req.user.setNewBooksEmail(false, true)) {
+      await req.user.save()
+      Logger.info(`[MeController] User "${req.user.username}" unsubscribed from new books emails`)
+    }
+    res.json({ newBooksEmail: false })
+  }
+
+  /**
    * POST: /api/me/ereader-devices
    *
    * @param {RequestWithUser} req

@@ -1,5 +1,6 @@
 const Logger = require('../../Logger')
 const { areEquivalent, copyValue, isNullOrNaN } = require('../../utils')
+const { getDefaultSettings } = require('../../utils/newBooksDigest')
 
 /**
  * @typedef EreaderDeviceObject
@@ -25,6 +26,9 @@ class EmailSettings {
     /** @type {EreaderDeviceObject[]} */
     this.ereaderDevices = []
 
+    /** @type {import('../../utils/newBooksDigest').NewBooksDigestSettings} - updated by NewBooksDigestManager */
+    this.newBooksDigest = getDefaultSettings()
+
     if (settings) {
       this.construct(settings)
     }
@@ -40,6 +44,7 @@ class EmailSettings {
     this.testAddress = settings.testAddress
     this.fromAddress = settings.fromAddress
     this.ereaderDevices = settings.ereaderDevices?.map((d) => ({ ...d })) || []
+    this.newBooksDigest = { ...getDefaultSettings(), ...settings.newBooksDigest }
 
     // rejectUnauthorized added after v2.10.1 - defaults to true
     if (settings.rejectUnauthorized === undefined) {
@@ -58,7 +63,8 @@ class EmailSettings {
       pass: this.pass,
       testAddress: this.testAddress,
       fromAddress: this.fromAddress,
-      ereaderDevices: this.ereaderDevices.map((d) => ({ ...d }))
+      ereaderDevices: this.ereaderDevices.map((d) => ({ ...d })),
+      newBooksDigest: { ...this.newBooksDigest }
     }
   }
 
@@ -100,7 +106,7 @@ class EmailSettings {
 
     const json = this.toJSON()
     for (const key in json) {
-      if (key === 'id') continue
+      if (key === 'id' || key === 'newBooksDigest') continue
 
       if (payload[key] !== undefined && !areEquivalent(payload[key], json[key])) {
         this[key] = copyValue(payload[key])

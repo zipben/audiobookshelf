@@ -240,6 +240,7 @@ class ApiRouter {
     this.router.get('/me/series/:id/remove-from-continue-listening', MeController.removeSeriesFromContinueListening.bind(this))
     this.router.get('/me/series/:id/readd-to-continue-listening', MeController.readdSeriesFromContinueListening.bind(this))
     this.router.get('/me/stats/year/:year', MeController.getStatsForYear.bind(this))
+    this.router.post('/me/new-books-email/unsubscribe', MeController.unsubscribeNewBooksEmail.bind(this))
     this.router.post('/me/ereader-devices', MeController.updateUserEReaderDevices.bind(this))
 
     //
@@ -326,6 +327,11 @@ class ApiRouter {
     this.router.patch('/emails/settings', EmailController.adminMiddleware.bind(this), EmailController.updateSettings.bind(this))
     this.router.post('/emails/test', EmailController.adminMiddleware.bind(this), EmailController.sendTest.bind(this))
     this.router.post('/emails/ereader-devices', EmailController.adminMiddleware.bind(this), EmailController.updateEReaderDevices.bind(this))
+    this.router.get('/emails/new-books', EmailController.adminMiddleware.bind(this), EmailController.getNewBooksDigest.bind(this))
+    this.router.patch('/emails/new-books', EmailController.adminMiddleware.bind(this), EmailController.updateNewBooksDigest.bind(this))
+    this.router.get('/emails/new-books/preview', EmailController.adminMiddleware.bind(this), EmailController.previewNewBooksDigest.bind(this))
+    this.router.post('/emails/new-books/test', EmailController.adminMiddleware.bind(this), EmailController.testNewBooksDigest.bind(this))
+    this.router.post('/emails/new-books/send', EmailController.adminMiddleware.bind(this), EmailController.sendNewBooksDigest.bind(this))
     this.router.post('/emails/send-ebook-to-device', EmailController.sendEBookToDevice.bind(this))
 
     //

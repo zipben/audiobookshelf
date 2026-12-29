@@ -16,6 +16,9 @@
             <div class="flex items-center">
               <widgets-online-indicator :value="!!usersOnline[user.id]" />
               <p class="pl-2 truncate">{{ user.username }}</p>
+              <ui-tooltip v-if="user.newBooksEmail" direction="top" text="Gets the new books email" class="inline-flex ml-2">
+                <span class="material-symbols text-base text-gray-300">mail</span>
+              </ui-tooltip>
             </div>
           </td>
           <td>
